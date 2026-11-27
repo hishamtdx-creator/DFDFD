@@ -1,0 +1,160 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Default-deny global safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Global hardened primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Validation Blueprints (Anti-Update-Gap)
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+        'uid', 'displayName', 'gamesPlayed', 'escapes',
+        'keysFound', 'generatorsFixed', 'highestLevel', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'uid', 'displayName', 'gamesPlayed', 'escapes',
+        'keysFound', 'generatorsFixed', 'highestLevel', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.uid)
+      && data.uid == request.auth.uid
+      && data.displayName is string
+      && data.displayName.size() >= 2
+      && data.displayName.size() <= 24
+      && data.gamesPlayed is int && data.gamesPlayed >= 0 && data.gamesPlayed <= 100000
+      && data.escapes is int && data.escapes >= 0 && data.escapes <= 100000
+      && data.keysFound is int && data.keysFound >= 0 && data.keysFound <= 500000
+      && data.generatorsFixed is int && data.generatorsFixed >= 0 && data.generatorsFixed <= 300000
+      && data.highestLevel is int && data.highestLevel >= 1 && data.highestLevel <= 50
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidLeaderboardEntry(data) {
+      return data.keys().hasAll([
+        'uid', 'displayName', 'escapes', 'bestTimeSec', 'highestLevel', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'uid', 'displayName', 'escapes', 'bestTimeSec', 'highestLevel', 'updatedAt'
+      ])
+      && isValidId(data.uid)
+      && data.uid == request.auth.uid
+      && data.displayName is string
+      && data.displayName.size() >= 2
+      && data.displayName.size() <= 24
+      && data.escapes is int && data.escapes >= 0 && data.escapes <= 100000
+      && data.bestTimeSec is int && data.bestTimeSec >= 1 && data.bestTimeSec <= 36000
+      && data.highestLevel is int && data.highestLevel >= 1 && data.highestLevel <= 50
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidMatchRecord(data) {
+      return data.keys().hasAll([
+        'uid', 'level', 'outcome', 'keysCollected',
+        'generatorsActivated', 'durationSec', 'playersCount', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'uid', 'level', 'outcome', 'keysCollected',
+        'generatorsActivated', 'durationSec', 'playersCount', 'createdAt'
+      ])
+      && isValidId(data.uid)
+      && data.uid == request.auth.uid
+      && data.level is int && data.level >= 1 && data.level <= 50
+      && data.outcome is string && data.outcome.size() <= 16
+      && data.outcome in ['escaped', 'caught', 'timeout']
+      && data.keysCollected is int && data.keysCollected >= 0 && data.keysCollected <= 5
+      && data.generatorsActivated is int && data.generatorsActivated >= 0 && data.generatorsActivated <= 3
+      && data.durationSec is int && data.durationSec >= 0 && data.durationSec <= 3600
+      && data.playersCount is int && data.playersCount >= 1 && data.playersCount <= 5
+      && data.createdAt is timestamp;
+    }
+
+    // Collection: /users/{userId} (Strictly private owner-only profile)
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'gamesPlayed', 'escapes', 'keysFound', 'generatorsFixed', 'highestLevel', 'updatedAt'
+          ])
+        );
+      allow delete: if false;
+    }
+
+    // Collection: /leaderboard/{userId} (Public non-PII leaderboard)
+    match /leaderboard/{userId} {
+      allow get: if isSignedIn() && isValidId(userId);
+      allow list: if isSignedIn() && resource.data.escapes >= 0 && resource.data.highestLevel >= 1;
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidLeaderboardEntry(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidLeaderboardEntry(incoming())
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'escapes', 'bestTimeSec', 'highestLevel', 'updatedAt'
+          ])
+        );
+      allow delete: if false;
+    }
+
+    // Collection: /matchHistory/{matchId} (Immutable personal match logs)
+    match /matchHistory/{matchId} {
+      allow get: if isSignedIn() && isValidId(matchId) && existing().uid == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.uid == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(matchId)
+        && isValidMatchRecord(incoming())
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+      allow update: if false;
+      allow delete: if false;
+    }
+  }
+}
