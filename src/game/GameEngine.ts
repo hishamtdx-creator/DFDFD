@@ -1,5 +1,10 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { getCharacterConfig } from '../shared/characters';
 import { resolveCircleWallCollision, worldToGrid } from '../shared/collision';
 import {
@@ -42,6 +47,8 @@ import {
   type SurvivorRig,
 } from './models';
 import { createSchoolTextures, type SchoolTextureSet } from './textures';
+
+export type GraphicsQuality = 'ultra' | 'high' | 'performance';
 
 export interface InteractionPrompt {
   action: 'key' | 'generator' | 'medkit' | 'gun' | 'locker' | 'secret' | 'exit';
@@ -136,13 +143,60 @@ const _scale = new THREE.Vector3();
 const _lookTarget = new THREE.Vector3();
 const _color = new THREE.Color();
 
+const HorrorPostShader = {
+  uniforms: {
+    tDiffuse: { value: null },
+    uAbberation: { value: 0.0 },
+    uVignette: { value: 0.24 },
+  },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: `
+    uniform sampler2D tDiffuse;
+    uniform float uAbberation;
+    uniform float uVignette;
+    varying vec2 vUv;
+
+    void main() {
+      vec2 offset = vUv - 0.5;
+      float dist = length(offset);
+      vec3 col;
+      if (uAbberation > 0.0001) {
+        vec2 ca = offset * uAbberation * (0.4 + dist);
+        col = vec3(
+          texture2D(tDiffuse, vUv + ca).r,
+          texture2D(tDiffuse, vUv).g,
+          texture2D(tDiffuse, vUv - ca).b
+        );
+      } else {
+        col = texture2D(tDiffuse, vUv).rgb;
+      }
+
+      // Subtle optical lens vignette
+      float vig = smoothstep(0.96, 0.32, dist);
+      col *= mix(1.0 - uVignette, 1.0, vig);
+
+      gl_FragColor = vec4(max(col, vec3(0.0)), 1.0);
+    }
+  `,
+};
+
 export class GameEngine {
   private container: HTMLElement;
   private callbacks: EngineCallbacks;
   public audio: HorrorAudioEngine;
 
   private isSoftwareGl: boolean;
+  private graphicsQuality: GraphicsQuality = 'high';
   private renderer: THREE.WebGLRenderer;
+  private composer: EffectComposer | null = null;
+  private bloomPass: UnrealBloomPass | null = null;
+  private horrorPass: ShaderPass | null = null;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private textures: SchoolTextureSet;
@@ -155,7 +209,11 @@ export class GameEngine {
   private flashlightTarget: THREE.Object3D;
   private hemiLight: THREE.HemisphereLight;
   private moonLight: THREE.DirectionalLight;
-  private flickerLights: Array<{ light: THREE.PointLight; baseIntensity: number; phase: number }> = [];
+  private flickerLights: Array<{
+    light: THREE.PointLight;
+    baseIntensity: number;
+    phase: number;
+  }> = [];
 
   private monsterRig: MonsterRig | null = null;
   private remoteRigs = new Map<string, SurvivorRig>();
@@ -253,8 +311,8 @@ export class GameEngine {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.15;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 0.65 : Math.min(window.devicePixelRatio, 2));
+    this.renderer.toneMappingExposure = 0.94;
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 0.65 : Math.min(window.devicePixelRatio, 1.5));
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
@@ -277,18 +335,19 @@ export class GameEngine {
     this.camera.add(this.fpWeaponRig.root);
     this.syncEquippedGunMesh('pistol');
 
-    // Mandatory procedural RoomEnvironment for PBR reflections on every device
+    // Mandatory procedural RoomEnvironment for PBR reflections (kept dim for dark horror mood)
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    this.scene.environmentIntensity = 0.48;
     pmrem.dispose();
 
     this.textures = createSchoolTextures(this.renderer);
 
-    // Base warm/cool lighting rig
-    this.hemiLight = new THREE.HemisphereLight(0x526b96, 0x241d17, 0.58);
+    // Base warm/cool lighting rig (moodier low-light horror balance)
+    this.hemiLight = new THREE.HemisphereLight(0x526b96, 0x241d17, 0.36);
     this.scene.add(this.hemiLight);
 
-    this.moonLight = new THREE.DirectionalLight(0x9cb4db, 0.72);
+    this.moonLight = new THREE.DirectionalLight(0x9cb4db, 0.52);
     this.moonLight.position.set(22, 34, 18);
     this.moonLight.castShadow = !this.isSoftwareGl;
     this.moonLight.shadow.mapSize.set(1024, 1024);
@@ -303,20 +362,47 @@ export class GameEngine {
     this.moonLight.shadow.normalBias = 0.02;
     this.scene.add(this.moonLight);
 
-    // Player handheld flashlight SpotLight
-    this.flashlight = new THREE.SpotLight(0xfff0d4, 11, 26, Math.PI / 5.2, 0.55, 1.45);
+    // Player handheld flashlight SpotLight (shadow casting enabled only in Ultra preset)
+    this.flashlight = new THREE.SpotLight(0xfff0d4, 8.8, 24, Math.PI / 5.0, 0.62, 1.48);
+    this.flashlight.castShadow = false;
+    this.flashlight.shadow.mapSize.set(512, 512);
+    this.flashlight.shadow.camera.near = 0.25;
+    this.flashlight.shadow.camera.far = 26;
+    this.flashlight.shadow.bias = -0.0005;
     this.flashlightTarget = new THREE.Object3D();
     this.scene.add(this.flashlight);
     this.scene.add(this.flashlightTarget);
     this.flashlight.target = this.flashlightTarget;
 
-    // Pooled atmospheric dust motes (80 instances)
-    const dustCount = 80;
-    const dustGeo = new THREE.PlaneGeometry(0.055, 0.055);
+    // Optional GPU Post-Processing Pipeline (used only when GFX is set to ULTRA)
+    if (!this.isSoftwareGl) {
+      const composer = new EffectComposer(this.renderer);
+      composer.addPass(new RenderPass(this.scene, this.camera));
+      const bloomPass = new UnrealBloomPass(
+        new THREE.Vector2(Math.max(1, Math.floor(w / 2)), Math.max(1, Math.floor(h / 2))),
+        0.24, // restrained glow for crimson eyes, EXIT signs & muzzle flash
+        0.42, // tight soft radius
+        0.9 // high threshold keeps hallways clean
+      );
+      composer.addPass(bloomPass);
+      const horrorPass = new ShaderPass(HorrorPostShader);
+      composer.addPass(horrorPass);
+      composer.addPass(new OutputPass());
+
+      this.composer = composer;
+      this.bloomPass = bloomPass;
+      this.horrorPass = horrorPass;
+    }
+
+    // Light ambient dust motes (55 subtle particles for cleaner visuals & faster frame rate)
+    const dustCount = 55;
+    const dustGeo = new THREE.PlaneGeometry(0.065, 0.065);
     const dustMat = new THREE.MeshBasicMaterial({
-      color: 0xcad6e8,
+      color: 0xcfdbee,
+      map: this.textures.dustParticle,
       transparent: true,
-      opacity: 0.35,
+      opacity: 0.24,
+      blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
     });
@@ -325,7 +411,7 @@ export class GameEngine {
     this.dustCoords = new Float32Array(dustCount * 3);
     for (let i = 0; i < dustCount; i++) {
       this.dustCoords[i * 3] = Math.random() * 54;
-      this.dustCoords[i * 3 + 1] = 0.4 + Math.random() * 2.9;
+      this.dustCoords[i * 3 + 1] = 0.35 + Math.random() * 3.0;
       this.dustCoords[i * 3 + 2] = Math.random() * 54;
     }
     this.scene.add(this.dustMesh);
@@ -409,7 +495,7 @@ export class GameEngine {
     this.hemiLight.color.setHex(level.moonColor);
     this.hemiLight.groundColor.setHex(level.ambientHex);
     this.moonLight.color.setHex(level.moonColor);
-    this.moonLight.intensity = level.moonIntensity;
+    this.moonLight.intensity = level.moonIntensity * 0.72;
 
     const ts = level.tileSize;
     const totalW = level.width * ts;
@@ -426,82 +512,132 @@ export class GameEngine {
     outerGround.position.set(totalW / 2, -0.05, totalH / 2);
     this.levelGroup.add(outerGround);
 
-    // Count tile categories for batched InstancedMeshes
+    // Night sky glowing moon + starfield visible over the outdoor playground
+    const moonDisc = new THREE.Mesh(
+      new THREE.SphereGeometry(2.8, 16, 16),
+      new THREE.MeshBasicMaterial({ color: 0xe6eefc, fog: false })
+    );
+    moonDisc.position.set(totalW * 0.78, 38, -22);
+    this.levelGroup.add(moonDisc);
+
+    const moonHalo = new THREE.Mesh(
+      new THREE.PlaneGeometry(14, 14),
+      new THREE.MeshBasicMaterial({
+        color: 0x8fb0e8,
+        map: this.textures.dustParticle,
+        transparent: true,
+        opacity: 0.35,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        fog: false,
+      })
+    );
+    moonHalo.position.copy(moonDisc.position);
+    moonHalo.lookAt(totalW / 2, 1.6, totalH / 2);
+    this.levelGroup.add(moonHalo);
+
+    const starPositions = new Float32Array(120 * 3);
+    for (let s = 0; s < 120; s++) {
+      const ang = (s * 2.39996) % (Math.PI * 2);
+      const rad = 28 + (s % 17) * 3.5;
+      starPositions[s * 3] = totalW / 2 + Math.cos(ang) * rad;
+      starPositions[s * 3 + 1] = 28 + (s % 11) * 2.1;
+      starPositions[s * 3 + 2] = totalH / 2 + Math.sin(ang) * rad;
+    }
+    const starGeo = new THREE.BufferGeometry();
+    starGeo.setAttribute('position', new THREE.BufferAttribute(starPositions, 3));
+    const stars = new THREE.Points(
+      starGeo,
+      new THREE.PointsMaterial({ color: 0xd8e4ff, size: 0.45, transparent: true, opacity: 0.72, fog: false })
+    );
+    this.levelGroup.add(stars);
+
+    // Count tile categories for batched InstancedMeshes with true PBR normal maps & wet clearcoat reflections
     const corridorWallMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: this.textures.corridorWall.map,
-      bumpMap: this.textures.corridorWall.bump,
-      bumpScale: 0.04,
-      roughness: 0.84,
-      metalness: 0.05,
+      normalMap: this.textures.corridorWall.normal,
+      normalScale: new THREE.Vector2(0.95, 0.95),
+      roughness: 0.82,
+      metalness: 0.06,
     });
     const basementWallMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: this.textures.basementWall.map,
-      bumpMap: this.textures.basementWall.bump,
-      bumpScale: 0.05,
-      roughness: 0.88,
-      metalness: 0.08,
+      normalMap: this.textures.basementWall.normal,
+      normalScale: new THREE.Vector2(1.25, 1.25),
+      roughness: 0.86,
+      metalness: 0.09,
     });
 
     const floorMats: Record<ZoneType, THREE.MeshStandardMaterial> = {
-      corridor: new THREE.MeshStandardMaterial({
+      corridor: new THREE.MeshPhysicalMaterial({
         color: 0xffffff,
         map: this.textures.corridorFloor.map,
-        bumpMap: this.textures.corridorFloor.bump,
-        bumpScale: 0.025,
+        normalMap: this.textures.corridorFloor.normal,
+        normalScale: new THREE.Vector2(0.55, 0.55),
         roughnessMap: this.textures.corridorFloor.roughness,
-        roughness: 0.65,
+        roughness: 0.68,
         metalness: 0.08,
+        clearcoat: 0.32,
+        clearcoatRoughness: 0.34,
+        clearcoatRoughnessMap: this.textures.corridorFloor.roughness,
+        envMapIntensity: 0.55,
       }),
       classroom: new THREE.MeshStandardMaterial({
         color: 0xffffff,
         map: this.textures.classroomFloor.map,
-        bumpMap: this.textures.classroomFloor.bump,
-        bumpScale: 0.03,
+        normalMap: this.textures.classroomFloor.normal,
+        normalScale: new THREE.Vector2(0.65, 0.65),
         roughness: 0.78,
         metalness: 0.04,
       }),
       library: new THREE.MeshStandardMaterial({
         color: 0xffffff,
         map: this.textures.libraryFloor.map,
-        bumpMap: this.textures.libraryFloor.bump,
-        bumpScale: 0.03,
+        normalMap: this.textures.libraryFloor.normal,
+        normalScale: new THREE.Vector2(0.65, 0.65),
         roughness: 0.62,
         metalness: 0.06,
       }),
-      basement: new THREE.MeshStandardMaterial({
+      basement: new THREE.MeshPhysicalMaterial({
         color: 0xffffff,
         map: this.textures.basementFloor.map,
-        bumpMap: this.textures.basementFloor.bump,
-        bumpScale: 0.04,
+        normalMap: this.textures.basementFloor.normal,
+        normalScale: new THREE.Vector2(0.75, 0.75),
         roughnessMap: this.textures.basementFloor.roughness,
-        roughness: 0.55,
-        metalness: 0.14,
+        roughness: 0.62,
+        metalness: 0.1,
+        clearcoat: 0.52,
+        clearcoatRoughness: 0.24,
+        clearcoatRoughnessMap: this.textures.basementFloor.roughness,
+        envMapIntensity: 0.65,
       }),
       playground: new THREE.MeshStandardMaterial({
         color: 0xffffff,
         map: this.textures.playgroundFloor.map,
-        bumpMap: this.textures.playgroundFloor.bump,
-        bumpScale: 0.05,
-        roughness: 0.92,
-        metalness: 0.03,
+        normalMap: this.textures.playgroundFloor.normal,
+        normalScale: new THREE.Vector2(1.0, 1.0),
+        roughness: 0.88,
+        metalness: 0.05,
       }),
       secret: new THREE.MeshStandardMaterial({
         color: 0xd0c6ba,
         map: this.textures.basementFloor.map,
-        bumpMap: this.textures.basementFloor.bump,
-        bumpScale: 0.04,
-        roughness: 0.82,
-        metalness: 0.06,
+        normalMap: this.textures.basementFloor.normal,
+        normalScale: new THREE.Vector2(0.9, 0.9),
+        roughness: 0.78,
+        metalness: 0.08,
       }),
     };
 
     const ceilingMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: this.textures.ceilingTile.map,
-      roughness: 0.92,
-      metalness: 0.04,
+      normalMap: this.textures.ceilingTile.normal,
+      normalScale: new THREE.Vector2(0.65, 0.65),
+      roughness: 0.9,
+      metalness: 0.05,
     });
 
     const wallPositionsSchool: Array<[number, number]> = [];
@@ -650,23 +786,33 @@ export class GameEngine {
     this.levelGroup.add(exitRig.root);
     this.exitGateRig = exitRig;
 
-    // Place Flickering Ceiling Fluorescent / Utility Lights (up to 4 unshadowed PointLights)
-    const tubeGeo = new THREE.BoxGeometry(1.15, 0.08, 0.2);
+    // Place Flickering Ceiling Fluorescent Fixtures
+    const tubeGeo = new THREE.BoxGeometry(1.18, 0.08, 0.22);
+    const housingGeo = new THREE.BoxGeometry(1.32, 0.09, 0.34);
+    const housingMat = new THREE.MeshStandardMaterial({
+      color: 0x262b32,
+      roughness: 0.45,
+      metalness: 0.75,
+    });
     const tubeMat = new THREE.MeshStandardMaterial({
-      color: 0xfff3d6,
-      emissive: level.flickerLights[0]?.color ?? 0xd9c28b,
-      emissiveIntensity: 1.9,
-      roughness: 0.2,
+      color: 0xfff6e0,
+      emissive: level.flickerLights[0]?.color ?? 0xe8d098,
+      emissiveIntensity: 1.45,
+      roughness: 0.22,
     });
     level.flickerLights.forEach((fl, idx) => {
+      const housing = new THREE.Mesh(housingGeo, housingMat);
+      housing.position.set(fl.x, WALL_HEIGHT - 0.03, fl.z);
+      this.levelGroup.add(housing);
+
       const fixture = new THREE.Mesh(tubeGeo, tubeMat);
-      fixture.position.set(fl.x, WALL_HEIGHT - 0.06, fl.z);
+      fixture.position.set(fl.x, WALL_HEIGHT - 0.09, fl.z);
       this.levelGroup.add(fixture);
 
-      const pl = new THREE.PointLight(fl.color, fl.intensity, 15, 1.8);
+      const pl = new THREE.PointLight(fl.color, fl.intensity * 0.72, 13.5, 1.85);
       pl.position.set(fl.x, WALL_HEIGHT - 0.35, fl.z);
       this.levelGroup.add(pl);
-      this.flickerLights.push({ light: pl, baseIntensity: fl.intensity, phase: idx * 2.17 });
+      this.flickerLights.push({ light: pl, baseIntensity: fl.intensity * 0.72, phase: idx * 2.17 });
     });
 
     // Place 3D Monster ("The Hollow Warden")
@@ -681,6 +827,35 @@ export class GameEngine {
     this.py = 0;
     this.yaw = sp.yaw;
     this.pitch = 0;
+  }
+
+  public setGraphicsQuality(quality: GraphicsQuality): void {
+    this.graphicsQuality = quality;
+    this.dustMesh.visible = quality !== 'performance';
+    if (this.isSoftwareGl) return;
+    if (quality === 'ultra') {
+      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.75));
+      this.renderer.shadowMap.enabled = true;
+      this.moonLight.castShadow = true;
+      this.flashlight.castShadow = true;
+      if (this.bloomPass) this.bloomPass.enabled = true;
+      if (this.horrorPass) this.horrorPass.enabled = true;
+    } else if (quality === 'high') {
+      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+      this.renderer.shadowMap.enabled = true;
+      this.moonLight.castShadow = true;
+      this.flashlight.castShadow = false;
+      if (this.bloomPass) this.bloomPass.enabled = false;
+      if (this.horrorPass) this.horrorPass.enabled = false;
+    } else {
+      this.renderer.setPixelRatio(1);
+      this.renderer.shadowMap.enabled = false;
+      this.moonLight.castShadow = false;
+      this.flashlight.castShadow = false;
+      if (this.bloomPass) this.bloomPass.enabled = false;
+      if (this.horrorPass) this.horrorPass.enabled = false;
+    }
+    this.handleResize();
   }
 
   public setMode(mode: 'title' | 'playing' | 'paused' | 'gameover'): void {
@@ -1272,7 +1447,24 @@ export class GameEngine {
     this.camera.aspect = w / Math.max(1, h);
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
-    this.renderer.render(this.scene, this.camera);
+    if (this.composer) {
+      this.composer.setSize(w, h);
+    }
+    if (this.bloomPass) {
+      this.bloomPass.resolution.set(Math.max(1, Math.floor(w / 2)), Math.max(1, Math.floor(h / 2)));
+    }
+    this.renderFrame();
+  }
+
+  private renderFrame(): void {
+    if (this.composer && !this.isSoftwareGl && this.graphicsQuality === 'ultra') {
+      if (this.horrorPass) {
+        this.horrorPass.uniforms.uAbberation.value = this.damageFlash * 0.0055;
+      }
+      this.composer.render();
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
   }
 
   private afterDraw(cb: () => void): void {
@@ -1333,7 +1525,7 @@ export class GameEngine {
       this.updateGameplay(simDt, now);
     }
 
-    this.renderer.render(this.scene, this.camera);
+    this.renderFrame();
     this.scheduleNextFrame();
   };
 
@@ -1347,8 +1539,8 @@ export class GameEngine {
     _lookTarget.set(34.5, 1.5, 46.2 + Math.sin(t * 0.6) * 0.9);
     this.camera.lookAt(_lookTarget);
 
-    // Aim dramatic warm beam down the right-two-thirds corridor illuminating The Warden & hallway lockers
-    this.flashlight.intensity = 15.0;
+    // Aim warm flashlight beam down the right-two-thirds corridor illuminating The Warden & hallway lockers
+    this.flashlight.intensity = 10.5;
     this.flashlight.position.copy(this.camera.position);
     this.flashlightTarget.position.copy(_lookTarget);
     this.flashlightTarget.updateMatrixWorld();
@@ -1367,8 +1559,9 @@ export class GameEngine {
     // Flickering school hallway bulbs
     for (const fl of this.flickerLights) {
       const wave = Math.sin(this.elapsed * 7.5 + fl.phase) * Math.sin(this.elapsed * 23 + fl.phase * 3);
-      const drop = wave > 0.78 ? 0.25 : 1.0;
-      fl.light.intensity = fl.baseIntensity * (0.85 + 0.15 * Math.sin(this.elapsed * 2.1 + fl.phase)) * drop;
+      const drop = wave > 0.78 ? 0.22 : 1.0;
+      const factor = (0.85 + 0.15 * Math.sin(this.elapsed * 2.1 + fl.phase)) * drop;
+      fl.light.intensity = fl.baseIntensity * factor;
     }
 
     // Floating rotating brass keys
@@ -1739,7 +1932,7 @@ export class GameEngine {
     if (this.flashlightOn && !isHiding && this.battery > 0) {
       const lowFlicker =
         this.battery < 18 && Math.sin(this.elapsed * 34) > 0.6 ? 0.25 : 1.0;
-      this.flashlight.intensity = (flareActive ? 18.0 : 12.5) * lowFlicker;
+      this.flashlight.intensity = (flareActive ? 13.5 : 8.8) * lowFlicker;
     } else {
       this.flashlight.intensity = 0;
     }
@@ -1847,6 +2040,7 @@ export class GameEngine {
     this.exitPointerLock();
     this.textures.dispose();
     this.audio.dispose();
+    this.composer?.dispose();
     this.renderer.dispose();
   }
 }

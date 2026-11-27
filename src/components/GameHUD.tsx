@@ -1,16 +1,34 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Volume2, VolumeX, Pause, Eye, ChevronLeft, ChevronRight, Smartphone, Zap, Crosshair } from 'lucide-react';
+import {
+  Volume2,
+  VolumeX,
+  Pause,
+  Eye,
+  ChevronLeft,
+  ChevronRight,
+  Smartphone,
+  Zap,
+  Crosshair,
+  Wifi,
+  WifiOff,
+  Sparkles,
+} from 'lucide-react';
+import type { GraphicsQuality, HudSnapshot } from '../game/GameEngine';
+import type { ConnectionState } from '../network/multiplayerClient';
 import { getCharacterConfig } from '../shared/characters';
 import { getLevelConfig } from '../shared/levels';
 import { getGunConfig } from '../shared/weapons';
 import type { GameEventMessage, RoomSnapshot } from '../shared/types';
-import type { HudSnapshot } from '../game/GameEngine';
 
 interface GameHUDProps {
   room: RoomSnapshot;
   hud: HudSnapshot;
   localPlayerId: string | null;
   muted: boolean;
+  connectionState: ConnectionState;
+  latencyMs: number | null;
+  graphicsQuality: GraphicsQuality;
+  onCycleGraphicsQuality: () => void;
   latestEvent: GameEventMessage | null;
   onToggleMute: () => void;
   onTogglePause: () => void;
@@ -39,6 +57,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   hud,
   localPlayerId,
   muted,
+  connectionState,
+  latencyMs,
+  graphicsQuality,
+  onCycleGraphicsQuality,
   latestEvent,
   onToggleMute,
   onTogglePause,
@@ -275,7 +297,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
       </div>
 
-      {/* TOP-CENTER: Countdown Timer & Live Event Feed */}
+      {/* TOP-CENTER: Countdown Timer, Reconnect Warning & Live Event Feed */}
       <div className="absolute top-2 sm:top-3 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5">
         <div
           className={`px-2.5 py-1 sm:px-4 sm:py-1.5 bg-[#0a0d14]/90 border ${
@@ -287,6 +309,13 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           </span>
         </div>
 
+        {connectionState !== 'connected' && (
+          <div className="px-3 py-1 bg-[#2e1012]/95 border border-[#dc2626] text-[10px] sm:text-xs font-mono-hud uppercase tracking-wider text-[#fca5a5] flex items-center gap-1.5">
+            <WifiOff className="w-3.5 h-3.5" />
+            Connection Lost — Reconnecting to Match...
+          </div>
+        )}
+
         {latestEvent && (
           <div className="px-2.5 py-0.5 sm:px-3.5 sm:py-1 bg-[#121621]/92 border border-[#49546b] text-[10px] sm:text-[11px] font-medium text-[#f2ede4] text-center max-w-[160px] sm:max-w-md truncate">
             {latestEvent.message}
@@ -294,9 +323,37 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         )}
       </div>
 
-      {/* TOP-RIGHT: Utility Buttons & Teammate Survival Roster */}
+      {/* TOP-RIGHT: Connection Latency, Utility Buttons & Teammate Survival Roster */}
       <div className="absolute top-2 right-2 sm:top-4 sm:right-4 flex flex-col items-end gap-1.5 sm:gap-2">
         <div className="flex items-center gap-1 sm:gap-1.5 pointer-events-auto">
+          <span
+            className={`hidden sm:inline-flex items-center gap-1 px-2 py-1.5 bg-[#0a0d14]/90 border text-[10px] font-mono-hud uppercase ${
+              connectionState === 'connected'
+                ? 'border-[#274a38] text-[#6ee7b7]'
+                : 'border-[#7f1d1d] text-[#fca5a5]'
+            }`}
+          >
+            {connectionState === 'connected' ? (
+              <Wifi className="w-3 h-3" />
+            ) : (
+              <WifiOff className="w-3 h-3" />
+            )}
+            {connectionState === 'connected' ? (latencyMs !== null ? `${latencyMs}ms` : 'OK') : 'OFF'}
+          </span>
+          <button
+            type="button"
+            tabIndex={-1}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onCycleGraphicsQuality();
+            }}
+            aria-label="Cycle Graphics Quality"
+            title={`Graphics: ${graphicsQuality.toUpperCase()}`}
+            className="hidden sm:inline-flex items-center gap-1 px-2 py-1.5 bg-[#0a0d14]/90 hover:bg-[#19202e] border border-[#2d3546] text-[10px] font-mono-hud uppercase text-[#d4a559] cursor-pointer"
+          >
+            <Sparkles className="w-3 h-3" />
+            {graphicsQuality === 'performance' ? 'PERF' : graphicsQuality.toUpperCase()}
+          </button>
           <button
             type="button"
             tabIndex={-1}
@@ -339,7 +396,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
 
         {/* Teammate Survival Status Roster */}
-        <div className="bg-[#0a0d14]/86 border border-[#2a3140] px-2 py-1.5 sm:px-2.5 sm:py-2 space-y-1 w-[124px] sm:w-auto sm:min-w-[144px]">
+        <div className="bg-[#0a0d14]/86 border border-[#2a3140] px-2 py-1.5 sm:px-2.5 sm:py-2 space-y-1 w-[124px] sm:w-auto sm:min-w-[152px]">
           {room.players.map((p) => (
             <div key={p.id} className="flex items-center justify-between gap-1.5 sm:gap-3 text-[10px] sm:text-[11px]">
               <span className="flex items-center gap-1 sm:gap-1.5 truncate max-w-[70px] sm:max-w-[96px] text-[#e8e3d9]">
@@ -348,16 +405,26 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               </span>
               <span
                 className={`font-mono-hud text-[9px] sm:text-[10px] uppercase shrink-0 ${
-                  p.escaped
-                    ? 'text-[#4ade80]'
-                    : !p.alive
-                      ? 'text-[#f87171]'
-                      : p.hidingLockerId
-                        ? 'text-[#fbbf24]'
-                        : 'text-[#9ba4b8]'
+                  p.connected === false
+                    ? 'text-[#fb923c]'
+                    : p.escaped
+                      ? 'text-[#4ade80]'
+                      : !p.alive
+                        ? 'text-[#f87171]'
+                        : p.hidingLockerId
+                          ? 'text-[#fbbf24]'
+                          : 'text-[#9ba4b8]'
                 }`}
               >
-                {p.escaped ? 'SAFE' : !p.alive ? 'OUT' : p.hidingLockerId ? 'HIDE' : `${Math.round(p.health)}%`}
+                {p.connected === false
+                  ? 'RECON'
+                  : p.escaped
+                    ? 'SAFE'
+                    : !p.alive
+                      ? 'OUT'
+                      : p.hidingLockerId
+                        ? 'HIDE'
+                        : `${Math.round(p.health)}%`}
               </span>
             </div>
           ))}

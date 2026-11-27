@@ -856,8 +856,8 @@ export function createSecretPassageModel(
   const stoneMat = new THREE.MeshStandardMaterial({
     color: 0x4b4844,
     map: textures.basementWall.map,
-    bumpMap: textures.basementWall.bump,
-    bumpScale: 0.05,
+    normalMap: textures.basementWall.normal,
+    normalScale: new THREE.Vector2(1.1, 1.1),
     roughness: 0.88,
     metalness: 0.08,
   });

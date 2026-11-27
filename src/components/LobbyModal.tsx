@@ -1,5 +1,21 @@
-import React, { useState } from 'react';
-import { Copy, Check, RefreshCw, Users, ShieldCheck, ArrowLeft, Play, Zap } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import {
+  Copy,
+  Check,
+  RefreshCw,
+  Users,
+  ShieldCheck,
+  ArrowLeft,
+  Play,
+  Zap,
+  Lock,
+  Globe,
+  Link2,
+  UserX,
+  Wifi,
+  WifiOff,
+} from 'lucide-react';
+import type { ConnectionState } from '../network/multiplayerClient';
 import { CHARACTERS, getCharacterConfig } from '../shared/characters';
 import { getLevelConfig, LEVELS, STAGES } from '../shared/levels';
 import type { RoomSnapshot, RoomSummary } from '../shared/types';
@@ -12,15 +28,26 @@ interface LobbyModalProps {
   selectedCharacterId: string;
   onSelectCharacter: (characterId: string) => void;
   playerId: string | null;
+  connectionState: ConnectionState;
+  latencyMs: number | null;
   rooms: RoomSummary[];
   currentRoom: RoomSnapshot | null;
+  initialJoinCode?: string;
   errorMessage: string | null;
   onRefreshRooms: () => void;
-  onCreateRoom: (levelId: number, maxPlayers: number) => void;
-  onJoinRoom: (roomCode: string) => void;
+  onCreateRoom: (opts: {
+    levelId: number;
+    maxPlayers: number;
+    roomName: string;
+    isPrivate: boolean;
+    roomPassword?: string;
+  }) => void;
+  onJoinRoom: (roomCode: string, roomPassword?: string) => void;
   onLeaveRoom: () => void;
   onToggleReady: () => void;
   onSetLevel: (levelId: number) => void;
+  onUpdateRoomSettings: (opts: { isPrivate?: boolean; roomName?: string }) => void;
+  onKickPlayer: (targetPlayerId: string) => void;
   onStartMatch: () => void;
 }
 
@@ -32,8 +59,11 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
   selectedCharacterId,
   onSelectCharacter,
   playerId,
+  connectionState,
+  latencyMs,
   rooms,
   currentRoom,
+  initialJoinCode,
   errorMessage,
   onRefreshRooms,
   onCreateRoom,
@@ -41,13 +71,26 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
   onLeaveRoom,
   onToggleReady,
   onSetLevel,
+  onUpdateRoomSettings,
+  onKickPlayer,
   onStartMatch,
 }) => {
   const [createLevel, setCreateLevel] = useState(1);
-  const [maxPlayers, setMaxPlayers] = useState(5);
-  const [joinCode, setJoinCode] = useState('');
+  const [maxPlayers, setMaxPlayers] = useState(8);
+  const [roomName, setRoomName] = useState('');
+  const [isPrivate, setIsPrivate] = useState(false);
+  const [createPassword, setCreatePassword] = useState('');
+  const [joinCode, setJoinCode] = useState(initialJoinCode || '');
+  const [joinPassword, setJoinPassword] = useState('');
   const [validationError, setValidationError] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [copiedCode, setCopiedCode] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
+
+  useEffect(() => {
+    if (initialJoinCode) {
+      setJoinCode(initialJoinCode.toUpperCase());
+    }
+  }, [initialJoinCode]);
 
   if (!open) return null;
 
@@ -62,7 +105,7 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
       return;
     }
     setValidationError(null);
-    onJoinRoom(code);
+    onJoinRoom(code, joinPassword.trim() || undefined);
   };
 
   const handleCreate = () => {
@@ -71,33 +114,76 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
       return;
     }
     setValidationError(null);
-    onCreateRoom(createLevel, maxPlayers);
+    onCreateRoom({
+      levelId: createLevel,
+      maxPlayers,
+      roomName: roomName.trim() || `${playerName.trim()}'s Room`,
+      isPrivate,
+      roomPassword: isPrivate ? createPassword.trim() || undefined : undefined,
+    });
   };
 
   const handleCopyCode = async () => {
     if (!currentRoom) return;
     try {
       await navigator.clipboard.writeText(currentRoom.roomCode);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
+      setCopiedCode(true);
+      setTimeout(() => setCopiedCode(false), 1800);
     } catch {
       // Clipboard blocked in some iframe contexts
     }
   };
 
+  const handleCopyInviteLink = async () => {
+    if (!currentRoom) return;
+    try {
+      const inviteUrl = `${window.location.origin}${window.location.pathname}?join=${currentRoom.roomCode}`;
+      await navigator.clipboard.writeText(inviteUrl);
+      setCopiedLink(true);
+      setTimeout(() => setCopiedLink(false), 1800);
+    } catch {
+      // Clipboard blocked in some iframe contexts
+    }
+  };
+
+  const connLabel =
+    connectionState === 'connected'
+      ? latencyMs !== null
+        ? `Online · ${latencyMs}ms`
+        : 'Online'
+      : connectionState === 'reconnecting'
+        ? 'Reconnecting...'
+        : 'Offline';
+
   return (
-    <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#05070b]/90 p-4">
-      <div className="w-full max-w-4xl max-h-[90vh] overflow-y-auto bg-[#0d1017] border border-[#343d4f] shadow-2xl p-5 sm:p-7">
+    <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#05070b]/92 p-4">
+      <div className="w-full max-w-5xl max-h-[92vh] overflow-y-auto bg-[#0d1017] border border-[#343d4f] shadow-2xl p-5 sm:p-7">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-[#232a38] pb-4 mb-5">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#232a38] pb-4 mb-5">
           <div>
-            <h2 className="font-display text-2xl font-bold tracking-wider text-[#f2ede4]">
-              {currentRoom ? `Room ${currentRoom.roomCode}` : 'Multiplayer Lobby'}
-            </h2>
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <h2 className="font-display text-2xl font-bold tracking-wider text-[#f2ede4]">
+                {currentRoom ? currentRoom.roomName : 'Online Multiplayer Lobby'}
+              </h2>
+              <span
+                className={`inline-flex items-center gap-1.5 px-2 py-0.5 text-[10px] font-mono-hud uppercase border ${
+                  connectionState === 'connected'
+                    ? 'bg-[#10281c] border-[#2f855a] text-[#6ee7b7]'
+                    : 'bg-[#2c1416] border-[#9e2a2b] text-[#fca5a5]'
+                }`}
+              >
+                {connectionState === 'connected' ? (
+                  <Wifi className="w-3 h-3" />
+                ) : (
+                  <WifiOff className="w-3 h-3" />
+                )}
+                {connLabel}
+              </span>
+            </div>
             <p className="text-xs text-[#949db0] mt-0.5">
               {currentRoom
-                ? 'Share the room code so 2–5 players can join and survive together in real time.'
-                : 'Create a room or join an active school lobby with up to 5 survivors.'}
+                ? `Room ${currentRoom.roomCode} · ${currentRoom.isPrivate ? 'Private Room (Invite Code Only)' : 'Public Room'} · Up to ${currentRoom.maxPlayers} survivors`
+                : 'Create a public or private room (2–8 real players) or join an active online lobby.'}
             </p>
           </div>
           <button
@@ -121,29 +207,78 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
 
         {/* Active Staging Room View */}
         {currentRoom ? (
-          <div className="space-y-6">
+          <div className="space-y-5">
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              {/* Room Code Card */}
-              <div className="bg-[#121620] border border-[#2b3344] p-4 flex flex-col justify-between">
-                <span className="text-[11px] font-mono-hud uppercase tracking-widest text-[#8f99ad]">
-                  Room Code
-                </span>
-                <div className="flex items-center justify-between mt-2">
-                  <span className="font-mono-hud text-2xl font-bold tracking-[0.22em] text-[#e5ba6a]">
-                    {currentRoom.roomCode}
+              {/* Room Code & Privacy Card */}
+              <div className="bg-[#121620] border border-[#2b3344] p-4 flex flex-col justify-between gap-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-mono-hud uppercase tracking-widest text-[#8f99ad]">
+                    Room Code
                   </span>
                   <button
                     type="button"
-                    onClick={() => void handleCopyCode()}
-                    aria-label="Copy Room Code"
-                    className="p-2 bg-[#1c2231] hover:bg-[#283145] border border-[#3a455c] text-[#e8e3d9] cursor-pointer"
+                    disabled={!isHost}
+                    onClick={() => onUpdateRoomSettings({ isPrivate: !currentRoom.isPrivate })}
+                    title={isHost ? 'Toggle Public / Private visibility' : 'Room visibility'}
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-mono-hud uppercase border ${
+                      currentRoom.isPrivate
+                        ? 'bg-[#291f12] border-[#8c672a] text-[#f0c259]'
+                        : 'bg-[#122620] border-[#2f7559] text-[#6ee7b7]'
+                    } ${isHost ? 'cursor-pointer hover:brightness-110' : 'cursor-default'}`}
                   >
-                    {copied ? <Check className="w-4 h-4 text-[#4ade80]" /> : <Copy className="w-4 h-4" />}
+                    {currentRoom.isPrivate ? (
+                      <>
+                        <Lock className="w-3 h-3" /> Private
+                      </>
+                    ) : (
+                      <>
+                        <Globe className="w-3 h-3" /> Public
+                      </>
+                    )}
                   </button>
                 </div>
+
+                <div className="flex items-center justify-between">
+                  <span className="font-mono-hud text-2xl font-bold tracking-[0.22em] text-[#e5ba6a]">
+                    {currentRoom.roomCode}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyCode()}
+                      aria-label="Copy Room Code"
+                      title="Copy Room Code"
+                      className="p-2 bg-[#1c2231] hover:bg-[#283145] border border-[#3a455c] text-[#e8e3d9] cursor-pointer"
+                    >
+                      {copiedCode ? (
+                        <Check className="w-4 h-4 text-[#4ade80]" />
+                      ) : (
+                        <Copy className="w-4 h-4" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyInviteLink()}
+                      aria-label="Copy Invite Link"
+                      title="Copy Shareable Invite Link"
+                      className="p-2 bg-[#1c2231] hover:bg-[#283145] border border-[#3a455c] text-[#e8e3d9] cursor-pointer"
+                    >
+                      {copiedLink ? (
+                        <Check className="w-4 h-4 text-[#4ade80]" />
+                      ) : (
+                        <Link2 className="w-4 h-4" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+                {currentRoom.hasPassword && (
+                  <span className="text-[10px] font-mono-hud text-[#f0c259]">
+                    Passcode Protected · Share code &amp; passcode privately
+                  </span>
+                )}
               </div>
 
-              {/* Stage & Level Selection Card (10 Stages × 5 Levels = 50 Levels) */}
+              {/* Stage & Level Selection Card */}
               {(() => {
                 const roomLvl = getLevelConfig(currentRoom.levelId);
                 const stageLevels = LEVELS.filter((l) => l.stageId === roomLvl.stageId);
@@ -154,10 +289,10 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                         htmlFor="room-stage-select"
                         className="text-[11px] font-mono-hud uppercase tracking-widest text-[#8f99ad]"
                       >
-                        Stage &amp; Level ({isHost ? 'Host Can Change' : 'Chosen by Host'})
+                        Stage &amp; Level ({isHost ? 'Host Controls' : 'Chosen by Host'})
                       </label>
                       <span className="text-[10px] font-mono-hud text-[#d4a559]">
-                        {roomLvl.medkitSpawnCount} Medkits · {roomLvl.monsterAttackDamage} DMG
+                        5 Guns · {roomLvl.medkitSpawnCount} Medkits · {roomLvl.monsterAttackDamage} DMG
                       </span>
                     </div>
                     <div className="grid grid-cols-12 gap-2">
@@ -196,7 +331,7 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
 
             {/* Live 10-Character Picker inside the Staging Room */}
             <div className="bg-[#121620] border border-[#2b3344] p-4">
-              <div className="flex items-center justify-between mb-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
                 <h3 className="text-xs font-mono-hud uppercase tracking-widest text-[#d8cfc0] flex items-center gap-1.5">
                   <Zap className="w-3.5 h-3.5 text-[#f0c259]" />
                   Select Your Survivor (10 Characters)
@@ -238,7 +373,7 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
               </div>
             </div>
 
-            {/* Connected Survivors List */}
+            {/* Connected Survivors List (2-8 slots) */}
             <div className="bg-[#121620] border border-[#2b3344] p-4">
               <div className="flex items-center justify-between mb-3">
                 <h3 className="text-xs font-mono-hud uppercase tracking-widest text-[#d8cfc0] flex items-center gap-2">
@@ -263,7 +398,7 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                           style={{ backgroundColor: p.color }}
                         />
                         <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex items-center gap-1.5 flex-wrap">
                             <span className="text-sm font-semibold text-[#f2ede4] truncate">
                               {p.name}
                               {p.id === playerId ? ' (You)' : ''}
@@ -273,19 +408,37 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                                 Host
                               </span>
                             )}
+                            {p.connected === false && (
+                              <span className="text-[9px] font-mono-hud uppercase px-1.5 py-0.5 bg-[#2e1416] border border-[#9e2a2b] text-[#fca5a5]">
+                                Reconnecting
+                              </span>
+                            )}
                           </div>
                           <div className="text-[10px] font-mono-hud text-[#8f99ad] truncate">
                             {pChar.name} · {pChar.powerName} (HP {pChar.maxHealth} / STAM {pChar.maxStamina})
                           </div>
                         </div>
                       </div>
-                      <span
-                        className={`text-xs font-mono-hud uppercase shrink-0 ml-2 ${
-                          p.ready ? 'text-[#4ade80]' : 'text-[#8f99ad]'
-                        }`}
-                      >
-                        {p.ready ? 'Ready' : 'Waiting'}
-                      </span>
+                      <div className="flex items-center gap-2 shrink-0 ml-2">
+                        <span
+                          className={`text-xs font-mono-hud uppercase ${
+                            p.ready ? 'text-[#4ade80]' : 'text-[#8f99ad]'
+                          }`}
+                        >
+                          {p.ready ? 'Ready' : 'Waiting'}
+                        </span>
+                        {isHost && p.id !== playerId && (
+                          <button
+                            type="button"
+                            onClick={() => onKickPlayer(p.id)}
+                            aria-label={`Remove ${p.name}`}
+                            title={`Kick ${p.name}`}
+                            className="p-1 text-[#9ca3af] hover:text-[#f87171] cursor-pointer"
+                          >
+                            <UserX className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </div>
                   );
                 })}
@@ -295,7 +448,7 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                       key={`open-${idx}`}
                       className="flex items-center justify-center bg-[#080a0f] border border-dashed border-[#242a38] px-3.5 py-2.5 text-xs text-[#596275]"
                     >
-                      Open Survivor Slot — Share code {currentRoom.roomCode}
+                      Open Slot — Share code {currentRoom.roomCode}
                     </div>
                   )
                 )}
@@ -303,7 +456,7 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
             </div>
 
             {/* Room Actions */}
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
               <button
                 type="button"
                 onClick={onLeaveRoom}
@@ -336,36 +489,108 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                     className="px-6 py-2.5 bg-[#a62626] hover:bg-[#c22f2f] border border-[#df5a56] text-white font-display font-bold uppercase tracking-widest text-xs flex items-center gap-2 cursor-pointer"
                   >
                     <Play className="w-4 h-4" />
-                    Start Match
+                    Start Game
                   </button>
                 )}
               </div>
             </div>
           </div>
         ) : (
-          /* Room Creation & Browser View */
+          /* Room Creation & Public Browser View */
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             {/* Left: Create Room */}
             <div className="bg-[#121620] border border-[#2a3242] p-5 space-y-4">
               <h3 className="font-display text-lg font-bold text-[#f2ede4] tracking-wide">
-                Create Multiplayer Room
+                Create Online Room
               </h3>
 
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label
+                    htmlFor="lobby-callsign"
+                    className="block text-[11px] font-mono-hud uppercase tracking-wider text-[#949db0] mb-1"
+                  >
+                    Survivor Name
+                  </label>
+                  <input
+                    id="lobby-callsign"
+                    type="text"
+                    value={playerName}
+                    onChange={(e) => onChangePlayerName(e.target.value)}
+                    maxLength={24}
+                    className="w-full bg-[#090c12] border border-[#364054] px-3 py-2 text-sm text-[#f2ede4] focus:outline-none focus:border-[#d4a559]"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="create-room-name"
+                    className="block text-[11px] font-mono-hud uppercase tracking-wider text-[#949db0] mb-1"
+                  >
+                    Room Title
+                  </label>
+                  <input
+                    id="create-room-name"
+                    type="text"
+                    value={roomName}
+                    onChange={(e) => setRoomName(e.target.value)}
+                    placeholder={`${playerName}'s Room`}
+                    maxLength={32}
+                    className="w-full bg-[#090c12] border border-[#364054] px-3 py-2 text-sm text-[#f2ede4] focus:outline-none focus:border-[#d4a559]"
+                  />
+                </div>
+              </div>
+
+              {/* Public vs Private Toggle + Optional Passcode */}
               <div>
-                <label
-                  htmlFor="lobby-callsign"
-                  className="block text-[11px] font-mono-hud uppercase tracking-wider text-[#949db0] mb-1.5"
-                >
-                  Survivor Callsign
-                </label>
-                <input
-                  id="lobby-callsign"
-                  type="text"
-                  value={playerName}
-                  onChange={(e) => onChangePlayerName(e.target.value)}
-                  maxLength={24}
-                  className="w-full bg-[#090c12] border border-[#364054] px-3 py-2 text-sm text-[#f2ede4] focus:outline-none focus:border-[#d4a559]"
-                />
+                <span className="block text-[11px] font-mono-hud uppercase tracking-wider text-[#949db0] mb-1.5">
+                  Room Privacy
+                </span>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsPrivate(false)}
+                    className={`py-2 px-3 border text-xs font-mono-hud uppercase flex items-center justify-center gap-1.5 cursor-pointer ${
+                      !isPrivate
+                        ? 'bg-[#122820] border-[#38a169] text-[#86efac] font-bold'
+                        : 'bg-[#090c12] border-[#2d3546] text-[#9aa3b5]'
+                    }`}
+                  >
+                    <Globe className="w-3.5 h-3.5" />
+                    Public Browser
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsPrivate(true)}
+                    className={`py-2 px-3 border text-xs font-mono-hud uppercase flex items-center justify-center gap-1.5 cursor-pointer ${
+                      isPrivate
+                        ? 'bg-[#2c2010] border-[#d4a559] text-[#f5d08a] font-bold'
+                        : 'bg-[#090c12] border-[#2d3546] text-[#9aa3b5]'
+                    }`}
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                    Private Code
+                  </button>
+                </div>
+
+                {isPrivate && (
+                  <div className="mt-2.5">
+                    <label
+                      htmlFor="create-room-password"
+                      className="block text-[10px] font-mono-hud uppercase tracking-wider text-[#c5b593] mb-1"
+                    >
+                      Optional Room Passcode (Recommended for Private Squads)
+                    </label>
+                    <input
+                      id="create-room-password"
+                      type="password"
+                      value={createPassword}
+                      onChange={(e) => setCreatePassword(e.target.value)}
+                      placeholder="Leave blank for code-only access"
+                      maxLength={32}
+                      className="w-full bg-[#090c12] border border-[#524328] px-3 py-1.5 text-xs text-[#f2ede4] focus:outline-none focus:border-[#d4a559]"
+                    />
+                  </div>
+                )}
               </div>
 
               {(() => {
@@ -377,7 +602,7 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                     <div>
                       <label
                         htmlFor="create-stage"
-                        className="block text-[11px] font-mono-hud uppercase tracking-wider text-[#949db0] mb-1.5"
+                        className="block text-[11px] font-mono-hud uppercase tracking-wider text-[#949db0] mb-1"
                       >
                         Starting Stage &amp; Level (10 Stages · 50 Levels)
                       </label>
@@ -413,7 +638,7 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                     <div>
                       <label
                         htmlFor="create-character"
-                        className="block text-[11px] font-mono-hud uppercase tracking-wider text-[#949db0] mb-1.5"
+                        className="block text-[11px] font-mono-hud uppercase tracking-wider text-[#949db0] mb-1"
                       >
                         Survivor Character (HP {curChar.maxHealth} · STAM {curChar.maxStamina})
                       </label>
@@ -436,10 +661,10 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
 
               <div>
                 <span className="block text-[11px] font-mono-hud uppercase tracking-wider text-[#949db0] mb-1.5">
-                  Max Survivors (2–5)
+                  Max Survivors (2–8 Players)
                 </span>
-                <div className="grid grid-cols-4 gap-2">
-                  {[2, 3, 4, 5].map((n) => (
+                <div className="grid grid-cols-7 gap-1.5">
+                  {[2, 3, 4, 5, 6, 7, 8].map((n) => (
                     <button
                       key={n}
                       type="button"
@@ -450,7 +675,7 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                           : 'bg-[#090c12] border-[#2d3546] text-[#9aa3b5]'
                       }`}
                     >
-                      {n} Players
+                      {n}P
                     </button>
                   ))}
                 </div>
@@ -465,37 +690,48 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
               </button>
             </div>
 
-            {/* Right: Join by Code & Live Room Directory */}
+            {/* Right: Join by Code & Public Room Browser */}
             <div className="bg-[#121620] border border-[#2a3242] p-5 flex flex-col justify-between space-y-5">
               <div>
                 <h3 className="font-display text-lg font-bold text-[#f2ede4] tracking-wide mb-3">
-                  Join Existing Room
+                  Join Room
                 </h3>
 
-                <form onSubmit={handleJoinSubmit} className="flex gap-2 mb-5">
-                  <label htmlFor="join-room-code" className="sr-only">
-                    Room Code
-                  </label>
+                <form onSubmit={handleJoinSubmit} className="space-y-2 mb-5">
+                  <div className="flex gap-2">
+                    <label htmlFor="join-room-code" className="sr-only">
+                      Room Code
+                    </label>
+                    <input
+                      id="join-room-code"
+                      type="text"
+                      value={joinCode}
+                      onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
+                      placeholder="ENTER 6-CHAR CODE"
+                      maxLength={8}
+                      className="flex-1 bg-[#090c12] border border-[#364054] px-3 py-2 font-mono-hud text-sm uppercase tracking-widest text-[#f2ede4] focus:outline-none focus:border-[#d4a559]"
+                    />
+                    <button
+                      type="submit"
+                      className="px-4 py-2 bg-[#1f293b] hover:bg-[#2c3a54] border border-[#4a5b7a] text-xs font-semibold uppercase tracking-wider text-[#f2ede4] cursor-pointer"
+                    >
+                      Join Room
+                    </button>
+                  </div>
                   <input
-                    id="join-room-code"
-                    type="text"
-                    value={joinCode}
-                    onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
-                    placeholder="ENTER 6-CHAR CODE"
-                    maxLength={8}
-                    className="flex-1 bg-[#090c12] border border-[#364054] px-3 py-2 font-mono-hud text-sm uppercase tracking-widest text-[#f2ede4] focus:outline-none focus:border-[#d4a559]"
+                    id="join-room-password"
+                    type="password"
+                    value={joinPassword}
+                    onChange={(e) => setJoinPassword(e.target.value)}
+                    placeholder="Private room passcode (if required)"
+                    maxLength={32}
+                    className="w-full bg-[#090c12] border border-[#283142] px-3 py-1.5 text-xs text-[#f2ede4] focus:outline-none focus:border-[#d4a559]"
                   />
-                  <button
-                    type="submit"
-                    className="px-4 py-2 bg-[#1f293b] hover:bg-[#2c3a54] border border-[#4a5b7a] text-xs font-semibold uppercase tracking-wider text-[#f2ede4] cursor-pointer"
-                  >
-                    Join Code
-                  </button>
                 </form>
 
                 <div className="flex items-center justify-between mb-2.5">
                   <span className="text-[11px] font-mono-hud uppercase tracking-wider text-[#949db0]">
-                    Active Open Rooms ({rooms.length})
+                    Public Room Browser ({rooms.length})
                   </span>
                   <button
                     type="button"
@@ -510,10 +746,10 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
 
                 {rooms.length === 0 ? (
                   <div className="border border-dashed border-[#2b3344] bg-[#0a0d13] py-8 px-4 text-center text-xs text-[#7e8799]">
-                    No active multiplayer rooms right now. Create a room on the left and share its code with friends.
+                    No public multiplayer rooms open right now. Create a public or private room on the left and invite friends online.
                   </div>
                 ) : (
-                  <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                  <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
                     {rooms.map((r) => {
                       const joinable = r.phase === 'lobby' && r.playerCount < r.maxPlayers;
                       return (
@@ -521,15 +757,17 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                           key={r.roomCode}
                           className="flex items-center justify-between bg-[#0a0d13] border border-[#262d3d] px-3.5 py-2.5"
                         >
-                          <div>
+                          <div className="min-w-0 pr-2">
                             <div className="flex items-center gap-2">
-                              <span className="font-mono-hud text-sm font-bold text-[#e5ba6a]">
+                              <span className="font-mono-hud text-xs font-bold text-[#e5ba6a]">
                                 {r.roomCode}
                               </span>
-                              <span className="text-xs text-[#d8cfc0]">{r.hostName}</span>
+                              <span className="text-xs font-semibold text-[#f2ede4] truncate">
+                                {r.roomName}
+                              </span>
                             </div>
-                            <div className="text-[11px] text-[#8d96a8]">
-                              {r.levelName} · {r.playerCount}/{r.maxPlayers} Survivors ·{' '}
+                            <div className="text-[11px] text-[#8d96a8] truncate">
+                              Host: {r.hostName} · {r.levelName} · {r.playerCount}/{r.maxPlayers} ·{' '}
                               <span className="uppercase">{r.phase}</span>
                             </div>
                           </div>
@@ -538,7 +776,7 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                             disabled={!joinable}
                             aria-label={`Join Room ${r.roomCode}`}
                             onClick={() => onJoinRoom(r.roomCode)}
-                            className="px-3 py-1.5 bg-[#203329] hover:bg-[#2a4738] disabled:opacity-40 border border-[#3a634d] text-xs font-semibold uppercase tracking-wider text-[#a7f3d0] cursor-pointer disabled:cursor-not-allowed"
+                            className="px-3 py-1.5 bg-[#203329] hover:bg-[#2a4738] disabled:opacity-40 border border-[#3a634d] text-xs font-semibold uppercase tracking-wider text-[#a7f3d0] cursor-pointer disabled:cursor-not-allowed shrink-0"
                           >
                             {joinable ? 'Join' : r.phase === 'playing' ? 'Live' : 'Full'}
                           </button>

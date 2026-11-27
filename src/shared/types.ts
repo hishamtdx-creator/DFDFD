@@ -194,6 +194,7 @@ export interface PlayerState {
   animState: PlayerAnimState;
   ready: boolean;
   isHost: boolean;
+  connected: boolean;
   invulnTimer: number;
   keysCollectedBySelf: number;
   generatorsHelped: number;
@@ -221,16 +222,24 @@ export interface MonsterState {
 
 export interface RoomSummary {
   roomCode: string;
+  roomName: string;
   hostName: string;
   levelId: number;
   levelName: string;
   playerCount: number;
   maxPlayers: number;
   phase: MatchPhase;
+  isPrivate: boolean;
+  hasPassword: boolean;
+  createdAtMs: number;
 }
 
 export interface RoomSnapshot {
   roomCode: string;
+  roomName: string;
+  isPrivate: boolean;
+  hasPassword: boolean;
+  createdAtMs: number;
   hostId: string;
   levelId: number;
   maxPlayers: number;
@@ -267,6 +276,9 @@ export interface GameEventMessage {
     | 'player_hit'
     | 'player_eliminated'
     | 'player_escaped'
+    | 'player_disconnected'
+    | 'player_reconnected'
+    | 'player_kicked'
     | 'locker_toggle'
     | 'monster_spotted'
     | 'match_ended';
@@ -282,6 +294,8 @@ export interface GameEventMessage {
 }
 
 export type ClientWSMessage =
+  | { type: 'authenticate'; idToken: string }
+  | { type: 'ping'; ts: number }
   | { type: 'list_rooms' }
   | {
       type: 'create_room';
@@ -290,6 +304,9 @@ export type ClientWSMessage =
       uid: string | null;
       levelId: number;
       maxPlayers: number;
+      roomName?: string;
+      isPrivate?: boolean;
+      roomPassword?: string;
       soloQuickStart?: boolean;
     }
   | {
@@ -298,11 +315,20 @@ export type ClientWSMessage =
       playerName: string;
       characterId?: string;
       uid: string | null;
+      roomPassword?: string;
+    }
+  | {
+      type: 'reconnect_room';
+      roomCode: string;
+      reconnectToken: string;
+      idToken?: string;
     }
   | { type: 'leave_room' }
   | { type: 'toggle_ready' }
   | { type: 'select_character'; characterId: string }
   | { type: 'set_level'; levelId: number }
+  | { type: 'update_room_settings'; isPrivate?: boolean; roomName?: string }
+  | { type: 'kick_player'; targetPlayerId: string }
   | { type: 'start_match' }
   | { type: 'restart_match'; levelId?: number }
   | { type: 'activate_power' }
@@ -331,8 +357,12 @@ export type ClientWSMessage =
 
 export type ServerWSMessage =
   | { type: 'welcome'; playerId: string }
+  | { type: 'auth_ok'; uid: string; email: string | null; emailVerified: boolean }
+  | { type: 'auth_error'; message: string }
+  | { type: 'pong'; ts: number }
   | { type: 'rooms_list'; rooms: RoomSummary[] }
-  | { type: 'room_joined'; room: RoomSnapshot; playerId: string }
+  | { type: 'room_joined'; room: RoomSnapshot; playerId: string; reconnectToken?: string }
   | { type: 'room_state'; room: RoomSnapshot }
   | { type: 'game_event'; event: GameEventMessage }
+  | { type: 'kicked'; reason: string }
   | { type: 'error'; message: string };

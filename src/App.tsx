@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
+import { AuthModal, type AuthTab } from './components/AuthModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { GameHUD } from './components/GameHUD';
 import { LobbyModal } from './components/LobbyModal';
@@ -8,10 +9,13 @@ import { TitleScreen } from './components/TitleScreen';
 import {
   fetchLeaderboard,
   fetchMatchHistory,
+  formatAuthError,
+  getAuthIdToken,
   loadOrCreateProfile,
   recordMatchResult,
+  refreshCurrentUser,
+  resendVerificationEmail,
   sanitizeCallsign,
-  signInWithGoogle,
   signOutUser,
   subscribeAuth,
   updateSurvivorCallsign,
@@ -19,8 +23,8 @@ import {
   type MatchHistoryRow,
   type SurvivorProfile,
 } from './firebase/firebase';
-import { GameEngine, type HudSnapshot } from './game/GameEngine';
-import { MultiplayerClient } from './network/multiplayerClient';
+import { GameEngine, type GraphicsQuality, type HudSnapshot } from './game/GameEngine';
+import { MultiplayerClient, type ConnectionState } from './network/multiplayerClient';
 import type { GameEventMessage, RoomSnapshot, RoomSummary } from './shared/types';
 
 type ScreenState = 'title' | 'playing' | 'paused' | 'victory' | 'gameover';
@@ -64,7 +68,10 @@ function GameShell() {
 
   // Firebase Auth & Firestore state
   const [user, setUser] = useState<User | null>(null);
-  const [authLoading, setAuthLoading] = useState(false);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalTab, setAuthModalTab] = useState<AuthTab>('login');
+  const [authContextNotice, setAuthContextNotice] = useState<string | null>(null);
+  const [pendingLobbyAfterAuth, setPendingLobbyAfterAuth] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [profile, setProfile] = useState<SurvivorProfile | null>(null);
   const [guestName, setGuestName] = useState(() => {
@@ -77,13 +84,18 @@ function GameShell() {
   const [leaderboard, setLeaderboard] = useState<LeaderboardRow[]>([]);
   const [matchHistory, setMatchHistory] = useState<MatchHistoryRow[]>([]);
 
-  // Multiplayer & game UI state
-  const [wsConnected, setWsConnected] = useState(false);
+  // Multiplayer, graphics & game UI state
+  const [connectionState, setConnectionState] = useState<ConnectionState>('disconnected');
+  const [latencyMs, setLatencyMs] = useState<number | null>(null);
   const [playerId, setPlayerId] = useState<string | null>(null);
   const [rooms, setRooms] = useState<RoomSummary[]>([]);
   const [room, setRoom] = useState<RoomSnapshot | null>(null);
   const [lobbyOpen, setLobbyOpen] = useState(false);
   const [lobbyError, setLobbyError] = useState<string | null>(null);
+  const [initialJoinCode] = useState<string>(() => {
+    const code = new URLSearchParams(window.location.search).get('join');
+    return code ? code.trim().toUpperCase().slice(0, 8) : '';
+  });
   const [selectedLevel, setSelectedLevel] = useState(1);
   const [selectedCharacterId, setSelectedCharacterId] = useState(() => {
     try {
@@ -91,6 +103,15 @@ function GameShell() {
     } catch {
       return 'elena';
     }
+  });
+  const [graphicsQuality, setGraphicsQuality] = useState<GraphicsQuality>(() => {
+    try {
+      const saved = localStorage.getItem('dgc_gfx_quality_v2');
+      if (saved === 'ultra' || saved === 'high' || saved === 'performance') return saved;
+    } catch {
+      // ignore
+    }
+    return 'high';
   });
   const [screen, setScreen] = useState<ScreenState>('title');
   const [muted, setMuted] = useState(false);
@@ -123,11 +144,27 @@ function GameShell() {
     );
   }, [screen]);
 
-  // Firebase auth subscription
+  // Sync graphics quality preference to Three.js engine
+  useEffect(() => {
+    engineRef.current?.setGraphicsQuality(graphicsQuality);
+    try {
+      localStorage.setItem('dgc_gfx_quality_v2', graphicsQuality);
+    } catch {
+      // ignore storage failure
+    }
+  }, [graphicsQuality]);
+
+  const handleCycleGraphicsQuality = useCallback(() => {
+    setGraphicsQuality((cur) => (cur === 'ultra' ? 'high' : cur === 'high' ? 'performance' : 'ultra'));
+  }, []);
+
+  // Firebase auth subscription + WebSocket ID Token sync
   useEffect(() => {
     const unsub = subscribeAuth(async (firebaseUser) => {
       setUser(firebaseUser);
       if (firebaseUser) {
+        const token = await getAuthIdToken();
+        netRef.current?.authenticate(token);
         try {
           const loaded = await loadOrCreateProfile(firebaseUser);
           setProfile(loaded);
@@ -136,11 +173,26 @@ function GameShell() {
           console.error('Profile load failed:', err);
         }
       } else {
+        netRef.current?.authenticate(null);
         setProfile(null);
       }
     });
     return () => unsub();
   }, []);
+
+  // Handle shareable ?join=ROOMCODE invite link on initial load
+  useEffect(() => {
+    if (!initialJoinCode) return;
+    if (user) {
+      setLobbyOpen(true);
+      netRef.current?.requestRoomList();
+    } else {
+      setAuthContextNotice(`Sign in to join invited room "${initialJoinCode}".`);
+      setPendingLobbyAfterAuth(true);
+      setAuthModalTab('login');
+      setAuthModalOpen(true);
+    }
+  }, [initialJoinCode, user]);
 
   const handleChangeGuestName = useCallback((name: string) => {
     setGuestName(name);
@@ -191,6 +243,7 @@ function GameShell() {
       onTogglePause: () => handleTogglePause(),
       onToggleMute: () => handleToggleMute(),
     });
+    engine.setGraphicsQuality(graphicsQuality);
     engineRef.current = engine;
 
     const syncIncomingRoom = (incoming: RoomSnapshot, pid: string | null) => {
@@ -233,9 +286,19 @@ function GameShell() {
     let autostartFired = false;
 
     net.setCallbacks({
-      onConnectionChange: (connected) => setWsConnected(connected),
+      onConnectionChange: (_connected, state) => setConnectionState(state),
+      onLatencyUpdate: (ms) => setLatencyMs(ms),
+      onAuthResult: (ok, msg) => {
+        if (!ok && msg) {
+          setAuthError(msg);
+        }
+      },
       onWelcome: (pid) => {
         setPlayerId(pid);
+        // Re-sync Firebase token if already signed in
+        void getAuthIdToken().then((token) => {
+          if (token) net.authenticate(token);
+        });
         if (shouldAutostart && !autostartFired) {
           autostartFired = true;
           document.body.dataset.state = 'playing';
@@ -243,7 +306,7 @@ function GameShell() {
             playerName: sanitizeCallsign(guestName || 'Survivor'),
             uid: userRef.current?.uid ?? null,
             levelId: 1,
-            maxPlayers: 5,
+            maxPlayers: 8,
             soloQuickStart: true,
             characterId: selectedCharacterRef.current,
           });
@@ -264,6 +327,13 @@ function GameShell() {
         if (eventTimerRef.current) clearTimeout(eventTimerRef.current);
         eventTimerRef.current = window.setTimeout(() => setLatestEvent(null), 4200);
       },
+      onKicked: (reason) => {
+        setRoom(null);
+        setScreen('title');
+        setLobbyOpen(true);
+        setLobbyError(reason);
+        net.requestRoomList();
+      },
       onError: (msg) => {
         setLobbyError(msg);
       },
@@ -281,28 +351,75 @@ function GameShell() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const handleGoogleSignIn = useCallback(async () => {
-    setAuthLoading(true);
+  const handleOpenAuth = useCallback((tab: AuthTab = 'login', notice: string | null = null) => {
+    setAuthModalTab(tab);
+    setAuthContextNotice(notice);
     setAuthError(null);
+    setAuthModalOpen(true);
+  }, []);
+
+  const handleAuthenticated = useCallback(async () => {
+    setAuthModalOpen(false);
+    setAuthContextNotice(null);
+    const token = await getAuthIdToken(true);
+    if (token) {
+      netRef.current?.authenticate(token);
+    }
+    if (pendingLobbyAfterAuth) {
+      setPendingLobbyAfterAuth(false);
+      setLobbyError(null);
+      setLobbyOpen(true);
+      netRef.current?.requestRoomList();
+    }
+  }, [pendingLobbyAfterAuth]);
+
+  const handleResendVerification = useCallback(async () => {
     try {
-      await signInWithGoogle();
+      await resendVerificationEmail();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Sign-in cancelled.';
-      setAuthError(msg.includes('popup-closed') ? 'Sign-in popup closed.' : 'Google Sign-In failed.');
-    } finally {
-      setAuthLoading(false);
+      setAuthError(formatAuthError(err));
+    }
+  }, []);
+
+  const handleRefreshVerification = useCallback(async () => {
+    try {
+      const updatedUser = await refreshCurrentUser();
+      if (updatedUser) {
+        setUser({ ...updatedUser } as User);
+        const token = await getAuthIdToken(true);
+        netRef.current?.authenticate(token);
+        const loaded = await loadOrCreateProfile(updatedUser);
+        setProfile(loaded);
+      }
+    } catch (err) {
+      setAuthError(formatAuthError(err));
     }
   }, []);
 
   const handleSignOut = useCallback(async () => {
+    if (roomRef.current) {
+      netRef.current?.leaveRoom();
+      setRoom(null);
+    }
+    netRef.current?.authenticate(null);
     await signOutUser();
     setProfile(null);
+    setLobbyOpen(false);
   }, []);
 
   const handleSaveCallsign = useCallback(async (newName: string) => {
     if (!userRef.current) return;
-    const saved = await updateSurvivorCallsign(userRef.current, newName);
-    setProfile((prev) => (prev ? { ...prev, displayName: saved } : prev));
+    try {
+      const saved = await updateSurvivorCallsign(
+        userRef.current,
+        newName,
+        profileRef.current?.displayName
+      );
+      setProfile((prev) => (prev ? { ...prev, displayName: saved } : prev));
+      setAuthError(null);
+    } catch (err) {
+      setAuthError(formatAuthError(err));
+    }
   }, []);
 
   const handleLoadRecords = useCallback(() => {
@@ -339,26 +456,43 @@ function GameShell() {
       playerName: activePlayerName,
       uid: userRef.current?.uid ?? null,
       levelId: selectedLevel,
-      maxPlayers: 5,
+      maxPlayers: 8,
       soloQuickStart: true,
       characterId: selectedCharacterId,
     });
   }, [activePlayerName, selectedLevel, selectedCharacterId]);
 
   const handleOpenLobby = useCallback(() => {
+    // Protect online multiplayer rooms behind real player authentication
+    if (!userRef.current) {
+      setPendingLobbyAfterAuth(true);
+      handleOpenAuth('login', 'Sign in or create a free survivor account to play online multiplayer (2–8 players).');
+      return;
+    }
     setLobbyError(null);
     setLobbyOpen(true);
     netRef.current?.requestRoomList();
-  }, []);
+  }, [handleOpenAuth]);
 
   const handleCreateRoom = useCallback(
-    (levelId: number, maxPlayers: number) => {
+    async (opts: {
+      levelId: number;
+      maxPlayers: number;
+      roomName: string;
+      isPrivate: boolean;
+      roomPassword?: string;
+    }) => {
       setLobbyError(null);
+      const token = await getAuthIdToken();
+      if (token) netRef.current?.authenticate(token);
       netRef.current?.createRoom({
         playerName: activePlayerName,
         uid: userRef.current?.uid ?? null,
-        levelId,
-        maxPlayers,
+        levelId: opts.levelId,
+        maxPlayers: opts.maxPlayers,
+        roomName: opts.roomName,
+        isPrivate: opts.isPrivate,
+        roomPassword: opts.roomPassword,
         soloQuickStart: false,
         characterId: selectedCharacterId,
       });
@@ -367,13 +501,16 @@ function GameShell() {
   );
 
   const handleJoinRoom = useCallback(
-    (roomCode: string) => {
+    async (roomCode: string, roomPassword?: string) => {
       setLobbyError(null);
+      const token = await getAuthIdToken();
+      if (token) netRef.current?.authenticate(token);
       netRef.current?.joinRoom(
         roomCode,
         activePlayerName,
         userRef.current?.uid ?? null,
-        selectedCharacterId
+        selectedCharacterId,
+        roomPassword
       );
     },
     [activePlayerName, selectedCharacterId]
@@ -407,8 +544,10 @@ function GameShell() {
     netRef.current?.leaveRoom();
     setRoom(null);
     setScreen('title');
-    setLobbyOpen(true);
-    netRef.current?.requestRoomList();
+    if (userRef.current) {
+      setLobbyOpen(true);
+      netRef.current?.requestRoomList();
+    }
   }, []);
 
   const handleReturnTitle = useCallback(() => {
@@ -433,22 +572,26 @@ function GameShell() {
       {screen === 'title' && !lobbyOpen && (
         <TitleScreen
           user={user}
-          authLoading={authLoading}
           profile={profile}
           guestName={guestName}
           onChangeGuestName={handleChangeGuestName}
           onSaveCallsign={handleSaveCallsign}
-          onGoogleSignIn={handleGoogleSignIn}
+          onOpenAuth={(tab) => handleOpenAuth(tab)}
+          onResendVerification={handleResendVerification}
+          onRefreshVerification={handleRefreshVerification}
           onSignOut={handleSignOut}
           selectedLevel={selectedLevel}
           onSelectLevel={setSelectedLevel}
           selectedCharacterId={selectedCharacterId}
           onSelectCharacter={handleSelectCharacter}
+          graphicsQuality={graphicsQuality}
+          onCycleGraphicsQuality={handleCycleGraphicsQuality}
           onQuickStart={handleQuickStart}
           onOpenLobby={handleOpenLobby}
           muted={muted}
           onToggleMute={handleToggleMute}
-          wsConnected={wsConnected}
+          connectionState={connectionState}
+          latencyMs={latencyMs}
           leaderboard={leaderboard}
           matchHistory={matchHistory}
           onLoadRecords={handleLoadRecords}
@@ -456,7 +599,20 @@ function GameShell() {
         />
       )}
 
-      {/* Real-Time Multiplayer Lobby Modal */}
+      {/* Real Online Account Auth Modal (Email/Password + Google + Reset) */}
+      <AuthModal
+        open={authModalOpen}
+        initialTab={authModalTab}
+        contextNotice={authContextNotice}
+        onClose={() => {
+          setAuthModalOpen(false);
+          setPendingLobbyAfterAuth(false);
+          setAuthContextNotice(null);
+        }}
+        onAuthenticated={() => void handleAuthenticated()}
+      />
+
+      {/* Real-Time Online Multiplayer Lobby Modal (2–8 Players) */}
       <LobbyModal
         open={lobbyOpen && screen === 'title'}
         onClose={() => setLobbyOpen(false)}
@@ -471,15 +627,20 @@ function GameShell() {
         selectedCharacterId={selectedCharacterId}
         onSelectCharacter={handleSelectCharacter}
         playerId={playerId}
+        connectionState={connectionState}
+        latencyMs={latencyMs}
         rooms={rooms}
         currentRoom={room}
+        initialJoinCode={initialJoinCode}
         errorMessage={lobbyError}
         onRefreshRooms={() => netRef.current?.requestRoomList()}
-        onCreateRoom={handleCreateRoom}
-        onJoinRoom={handleJoinRoom}
+        onCreateRoom={(opts) => void handleCreateRoom(opts)}
+        onJoinRoom={(code, pwd) => void handleJoinRoom(code, pwd)}
         onLeaveRoom={handleLeaveRoom}
         onToggleReady={() => netRef.current?.toggleReady()}
         onSetLevel={(lvl) => netRef.current?.setLevel(lvl)}
+        onUpdateRoomSettings={(opts) => netRef.current?.updateRoomSettings(opts)}
+        onKickPlayer={(targetId) => netRef.current?.kickPlayer(targetId)}
         onStartMatch={handleStartMatch}
       />
 
@@ -490,6 +651,10 @@ function GameShell() {
           hud={hud}
           localPlayerId={playerId}
           muted={muted}
+          connectionState={connectionState}
+          latencyMs={latencyMs}
+          graphicsQuality={graphicsQuality}
+          onCycleGraphicsQuality={handleCycleGraphicsQuality}
           latestEvent={latestEvent}
           onToggleMute={handleToggleMute}
           onTogglePause={handleTogglePause}

@@ -22,9 +22,19 @@ export const PLAYER_SPRINT_SPEED = 6.1;
 export const PLAYER_CROUCH_SPEED = 2.15;
 export const REQUIRED_KEYS = 5;
 export const REQUIRED_GENERATORS = 3;
+export const MAX_ROOM_PLAYERS = 8;
 export const MEDKIT_HEAL_AMOUNT = 45;
 
-const SURVIVOR_COLORS = ['#e0a96d', '#7cc6fe', '#8fe388', '#f28482', '#d4a5ff'];
+const SURVIVOR_COLORS = [
+  '#e0a96d',
+  '#7cc6fe',
+  '#8fe388',
+  '#f28482',
+  '#d4a5ff',
+  '#f4a261',
+  '#2ec4b6',
+  '#ffcad4',
+];
 
 export function sanitizePlayerName(raw: string): string {
   const cleaned = raw.replace(/[^a-zA-Z0-9 _\-]/g, '').trim().slice(0, 24);
@@ -114,6 +124,29 @@ export function applyPlayerCharacter(player: PlayerState, characterId?: string |
   player.powerCooldownTimer = 0;
 }
 
+function resolveSpawnPosition(
+  levelId: number,
+  slotIndex: number
+): { x: number; z: number; yaw: number } {
+  const level = getLevelConfig(levelId);
+  const base = level.playerSpawns[slotIndex % level.playerSpawns.length];
+  if (slotIndex < level.playerSpawns.length) {
+    return base;
+  }
+  // Spread slots 6..8 slightly around spawn and resolve safely against walls
+  const extraIdx = slotIndex - level.playerSpawns.length;
+  const angle = (extraIdx * Math.PI * 2) / 4 + 0.65;
+  const resolved = resolveCircleWallCollision(
+    base.x + Math.cos(angle) * 0.95,
+    base.z + Math.sin(angle) * 0.95,
+    PLAYER_RADIUS,
+    level,
+    [],
+    false
+  );
+  return { x: resolved.x, z: resolved.z, yaw: base.yaw };
+}
+
 export function createPlayerState(
   id: string,
   uid: string | null,
@@ -123,8 +156,7 @@ export function createPlayerState(
   isHost: boolean,
   characterId?: string
 ): PlayerState {
-  const level = getLevelConfig(levelId);
-  const spawn = level.playerSpawns[slotIndex % level.playerSpawns.length];
+  const spawn = resolveSpawnPosition(levelId, slotIndex);
   const fallbackChar = CHARACTERS[slotIndex % CHARACTERS.length];
   const char = characterId ? getCharacterConfig(characterId) : fallbackChar;
   return {
@@ -159,6 +191,7 @@ export function createPlayerState(
     animState: 'idle',
     ready: isHost,
     isHost,
+    connected: true,
     invulnTimer: 0,
     keysCollectedBySelf: 0,
     generatorsHelped: 0,
@@ -170,9 +203,10 @@ export function createRoomState(
   hostPlayer: PlayerState,
   levelId: number,
   maxPlayers: number,
-  rng: () => number = Math.random
+  rng: () => number = Math.random,
+  meta?: { roomName?: string; isPrivate?: boolean; hasPassword?: boolean; createdAtMs?: number }
 ): RoomSnapshot {
-  const clampedMax = Math.max(2, Math.min(5, Math.floor(maxPlayers)));
+  const clampedMax = Math.max(2, Math.min(MAX_ROOM_PLAYERS, Math.floor(maxPlayers)));
   const level = getLevelConfig(levelId);
   const keys = selectRandomKeys(level.id, rng);
   const medkits = selectRandomMedkits(level.id, rng);
@@ -204,6 +238,10 @@ export function createRoomState(
 
   return {
     roomCode,
+    roomName: meta?.roomName || `${hostPlayer.name}'s Room`,
+    isPrivate: Boolean(meta?.isPrivate),
+    hasPassword: Boolean(meta?.hasPassword),
+    createdAtMs: meta?.createdAtMs ?? Date.now(),
     hostId: hostPlayer.id,
     levelId: level.id,
     maxPlayers: clampedMax,
@@ -273,7 +311,7 @@ export function resetRoomForMatch(
   room.monster = createInitialMonster(level);
 
   room.players.forEach((p, idx) => {
-    const sp = level.playerSpawns[idx % level.playerSpawns.length];
+    const sp = resolveSpawnPosition(level.id, idx);
     const char = getCharacterConfig(p.characterId);
     p.characterId = char.id;
     p.color = char.color;

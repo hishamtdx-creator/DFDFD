@@ -11,6 +11,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidUsernameKey(key) {
+      return key is string && key.size() >= 2 && key.size() <= 24 && key.matches('^[a-z0-9_\\-]+$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -90,7 +94,18 @@ service cloud.firestore {
       && data.keysCollected is int && data.keysCollected >= 0 && data.keysCollected <= 5
       && data.generatorsActivated is int && data.generatorsActivated >= 0 && data.generatorsActivated <= 3
       && data.durationSec is int && data.durationSec >= 0 && data.durationSec <= 3600
-      && data.playersCount is int && data.playersCount >= 1 && data.playersCount <= 5
+      && data.playersCount is int && data.playersCount >= 1 && data.playersCount <= 8
+      && data.createdAt is timestamp;
+    }
+
+    function isValidUsernameClaim(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'createdAt'])
+      && data.keys().hasOnly(['uid', 'displayName', 'createdAt'])
+      && isValidId(data.uid)
+      && data.uid == request.auth.uid
+      && data.displayName is string
+      && data.displayName.size() >= 2
+      && data.displayName.size() <= 24
       && data.createdAt is timestamp;
     }
 
@@ -155,6 +170,21 @@ service cloud.firestore {
         && exists(/databases/$(database)/documents/users/$(request.auth.uid));
       allow update: if false;
       allow delete: if false;
+    }
+
+    // Collection: /usernames/{usernameLower} (Globally unique username reservations)
+    match /usernames/{usernameLower} {
+      allow get: if isSignedIn() && isValidUsernameKey(usernameLower);
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidUsernameKey(usernameLower)
+        && isValidUsernameClaim(incoming())
+        && incoming().createdAt == request.time
+        && !exists(/databases/$(database)/documents/usernames/$(usernameLower));
+      allow update: if false;
+      allow delete: if isVerifiedUser()
+        && isValidUsernameKey(usernameLower)
+        && existing().uid == request.auth.uid;
     }
   }
 }
