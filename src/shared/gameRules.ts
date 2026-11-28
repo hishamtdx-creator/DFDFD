@@ -1,8 +1,8 @@
-import { CHARACTERS, getCharacterConfig } from './characters';
-import { hasLineOfSight, resolveCircleWallCollision } from './collision';
-import { getLevelConfig } from './levels';
-import { createInitialMonster, MONSTER_RADIUS, stepMonsterAI } from './monsterAI';
-import { GUN_BULLET_CAPACITY, getGunConfig } from './weapons';
+import { CHARACTERS, getCharacterConfig } from './characters.ts';
+import { hasLineOfSight, resolveCircleWallCollision } from './collision.ts';
+import { getLevelConfig } from './levels.ts';
+import { createInitialMonster, MONSTER_RADIUS, stepMonsterAI } from './monsterAI.ts';
+import { GUN_BULLET_CAPACITY, getGunConfig } from './weapons.ts';
 import type {
   GameEventMessage,
   GeneratorItem,
@@ -14,7 +14,7 @@ import type {
   PlayerState,
   RoomSnapshot,
   SecretPassageItem,
-} from './types';
+} from './types.ts';
 
 export const PLAYER_RADIUS = 0.42;
 export const PLAYER_WALK_SPEED = 3.85;
@@ -154,7 +154,13 @@ export function createPlayerState(
   slotIndex: number,
   levelId: number,
   isHost: boolean,
-  characterId?: string
+  characterId?: string,
+  cosmetics?: {
+    skinId?: string;
+    flashlightId?: string;
+    emoteId?: string;
+    powerVfxId?: string;
+  }
 ): PlayerState {
   const spawn = resolveSpawnPosition(levelId, slotIndex);
   const fallbackChar = CHARACTERS[slotIndex % CHARACTERS.length];
@@ -164,6 +170,12 @@ export function createPlayerState(
     uid,
     name: sanitizePlayerName(name),
     characterId: char.id,
+    skinId: cosmetics?.skinId || 'skin_classic',
+    flashlightId: cosmetics?.flashlightId || 'flash_halogen',
+    emoteId: cosmetics?.emoteId || 'emote_wave',
+    powerVfxId: cosmetics?.powerVfxId || 'vfx_standard',
+    activeEmote: null,
+    emoteTimer: 0,
     color: char.color || SURVIVOR_COLORS[slotIndex % SURVIVOR_COLORS.length],
     x: spawn.x,
     y: 0,
@@ -340,6 +352,8 @@ export function resetRoomForMatch(
     p.hidingLockerId = null;
     p.animState = 'idle';
     p.invulnTimer = 2.0; // Safe opening grace period
+    p.activeEmote = null;
+    p.emoteTimer = 0;
     p.keysCollectedBySelf = 0;
     p.generatorsHelped = 0;
   });
@@ -374,7 +388,20 @@ export function handleActivatePower(
       player.health = Math.min(player.maxHealth, player.health + 28);
       player.stamina = Math.min(player.maxStamina, player.stamina + 35);
       const healed = Math.round(player.health - before);
-      detail = healed > 0 ? `+${healed} HP & +35 Stamina` : '+35 Stamina';
+      let squadHealed = 0;
+      for (const ally of room.players) {
+        if (ally.id === player.id || !ally.alive || ally.escaped) continue;
+        if (Math.hypot(ally.x - player.x, ally.z - player.z) <= 7.5 && ally.health < ally.maxHealth) {
+          ally.health = Math.min(ally.maxHealth, ally.health + 26);
+          squadHealed++;
+        }
+      }
+      detail =
+        squadHealed > 0
+          ? `+${healed} HP & healed ${squadHealed} ally${squadHealed > 1 ? 's' : ''}`
+          : healed > 0
+            ? `+${healed} HP & +35 Stamina`
+            : '+35 Stamina';
       break;
     }
     case 'overclock': {
@@ -386,6 +413,11 @@ export function handleActivatePower(
     case 'silent_veil': {
       player.stamina = Math.min(player.maxStamina, player.stamina + 35);
       detail = 'Stealth Cloaked';
+      break;
+    }
+    case 'scout_pulse': {
+      player.stamina = Math.min(player.maxStamina, player.stamina + 35);
+      detail = 'Objectives Revealed (8s)';
       break;
     }
     case 'flash_flare': {
@@ -407,12 +439,42 @@ export function handleActivatePower(
     actorId: player.id,
     actorName: player.name,
     targetId: char.id,
+    powerVfxId: player.powerVfxId,
     x: player.x,
     z: player.z,
     message: `${player.name} triggered ${char.powerName} (${detail})!`,
     timestamp: nowMs,
   });
 
+  return events;
+}
+
+export function handleTriggerEmote(
+  room: RoomSnapshot,
+  playerId: string,
+  emoteId?: string,
+  nowMs: number = Date.now()
+): GameEventMessage[] {
+  const events: GameEventMessage[] = [];
+  if (room.phase !== 'playing') return events;
+  const player = room.players.find((p) => p.id === playerId);
+  if (!player || !player.alive || player.escaped || player.hidingLockerId) return events;
+  if (player.emoteTimer > 1.0) return events;
+
+  const chosen = emoteId || player.emoteId || 'emote_wave';
+  player.activeEmote = chosen;
+  player.emoteTimer = 3.2;
+
+  events.push({
+    type: 'emote_used',
+    actorId: player.id,
+    actorName: player.name,
+    emoteId: chosen,
+    x: player.x,
+    z: player.z,
+    message: `${player.name} performed an emote!`,
+    timestamp: nowMs,
+  });
   return events;
 }
 
@@ -870,6 +932,15 @@ export function stepRoomSimulation(
 
   room.elapsedTime += clampedDt;
   room.timeRemaining = Math.max(0, room.timeRemaining - clampedDt);
+
+  for (const p of room.players) {
+    if (p.emoteTimer > 0) {
+      p.emoteTimer = Math.max(0, p.emoteTimer - clampedDt);
+      if (p.emoteTimer === 0) {
+        p.activeEmote = null;
+      }
+    }
+  }
 
   const events = stepMonsterAI(
     room.monster,

@@ -1,5 +1,5 @@
-import type { CellType, LevelConfig, PropPlacement, StageInfo, Vec2, ZoneType } from './types';
-import { STAGE_GUN_TYPES, type GunType } from './weapons';
+import type { CellType, LevelConfig, PropPlacement, StageInfo, Vec2, ZoneType } from './types.ts';
+import { STAGE_GUN_TYPES, type GunType } from './weapons.ts';
 
 export const TILE_SIZE = 3.0;
 export const TOTAL_STAGES = 10;

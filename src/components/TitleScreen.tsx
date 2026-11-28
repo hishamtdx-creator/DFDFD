@@ -2,7 +2,6 @@ import React, { useEffect, useState } from 'react';
 import {
   LogIn,
   LogOut,
-  Trophy,
   Users,
   Volume2,
   VolumeX,
@@ -13,17 +12,29 @@ import {
   Wifi,
   WifiOff,
   MailCheck,
+  ShoppingBag,
+  Lock,
+  User as UserIcon,
+  ShieldCheck,
+  Coins,
+  Gem,
+  ChevronRight,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
-import type { LeaderboardRow, MatchHistoryRow, SurvivorProfile } from '../firebase/firebase';
+import type { SurvivorProfile } from '../firebase/firebase';
 import type { GraphicsQuality } from '../game/GameEngine';
 import type { ConnectionState } from '../network/multiplayerClient';
-import { CHARACTERS, getCharacterConfig } from '../shared/characters';
+import { getCharacterConfig } from '../shared/characters';
 import { getLevelConfig, LEVELS, STAGES } from '../shared/levels';
+import { computeLevelFromXp, type ReleaseFeatureFlags } from '../shared/shopCatalog';
 
 interface TitleScreenProps {
   user: User | null;
   profile: SurvivorProfile | null;
+  isAdmin: boolean;
+  adminPreviewMode: boolean;
+  releaseFlags: ReleaseFeatureFlags;
+  anyModalOpen: boolean;
   guestName: string;
   onChangeGuestName: (name: string) => void;
   onSaveCallsign: (name: string) => Promise<void>;
@@ -34,24 +45,28 @@ interface TitleScreenProps {
   selectedLevel: number;
   onSelectLevel: (levelId: number) => void;
   selectedCharacterId: string;
-  onSelectCharacter: (characterId: string) => void;
   graphicsQuality: GraphicsQuality;
   onCycleGraphicsQuality: () => void;
   onQuickStart: () => void;
   onOpenLobby: () => void;
+  onOpenCharacters: () => void;
+  onOpenShop: () => void;
+  onOpenProfile: () => void;
+  onOpenAdmin: () => void;
   muted: boolean;
   onToggleMute: () => void;
   connectionState: ConnectionState;
   latencyMs: number | null;
-  leaderboard: LeaderboardRow[];
-  matchHistory: MatchHistoryRow[];
-  onLoadRecords: () => void;
   authError: string | null;
 }
 
 export const TitleScreen: React.FC<TitleScreenProps> = ({
   user,
   profile,
+  isAdmin,
+  adminPreviewMode,
+  releaseFlags,
+  anyModalOpen,
   guestName,
   onChangeGuestName,
   onSaveCallsign,
@@ -62,33 +77,32 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   selectedLevel,
   onSelectLevel,
   selectedCharacterId,
-  onSelectCharacter,
   graphicsQuality,
   onCycleGraphicsQuality,
   onQuickStart,
   onOpenLobby,
+  onOpenCharacters,
+  onOpenShop,
+  onOpenProfile,
+  onOpenAdmin,
   muted,
   onToggleMute,
   connectionState,
   latencyMs,
-  leaderboard,
-  matchHistory,
-  onLoadRecords,
   authError,
 }) => {
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState(profile?.displayName || guestName);
-  const [recordsOpen, setRecordsOpen] = useState(false);
   const [verifyNotice, setVerifyNotice] = useState<string | null>(null);
 
   useEffect(() => {
     setNameDraft(profile?.displayName || guestName);
   }, [profile?.displayName, guestName]);
 
-  // Enter / Space starts directly when on Title Screen and not typing in an input
+  // Enter / Space starts directly when on Title Screen and no modal/input is open
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (recordsOpen || editingName) return;
+      if (anyModalOpen || editingName) return;
       if (
         e.target instanceof HTMLInputElement ||
         e.target instanceof HTMLTextAreaElement ||
@@ -103,7 +117,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onQuickStart, recordsOpen, editingName]);
+  }, [onQuickStart, anyModalOpen, editingName]);
 
   const handleSaveName = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -120,6 +134,9 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   const activeName = profile?.displayName || guestName;
   const gfxLabel =
     graphicsQuality === 'ultra' ? 'GFX: ULTRA' : graphicsQuality === 'high' ? 'GFX: HIGH' : 'GFX: PERF';
+  const shopLive = releaseFlags.shopEnabled || (isAdmin && adminPreviewMode);
+  const powersLive = releaseFlags.characterPowersEnabled || (isAdmin && adminPreviewMode);
+  const xpInfo = computeLevelFromXp(profile?.xp ?? 0);
 
   return (
     <div className="fixed inset-0 z-20 flex flex-col justify-between pointer-events-none">
@@ -132,8 +149,8 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         }}
       />
 
-      {/* Top Utility Bar: Survivor Account, Online Status, Graphics Quality & Mute */}
-      <div className="relative z-10 flex items-center justify-between gap-2 px-5 sm:px-10 pt-4 sm:pt-5 pointer-events-auto flex-wrap">
+      {/* Top Utility Bar: Survivor Account, Wallet, Shop, Profile, Admin, Graphics & Mute */}
+      <div className="relative z-10 flex items-center justify-between gap-2 px-4 sm:px-9 pt-4 sm:pt-5 pointer-events-auto flex-wrap">
         <div className="flex items-center gap-2.5 flex-wrap">
           {user ? (
             <div className="flex items-center gap-3 bg-[#0e1118]/92 border border-[#2d3442] px-3.5 py-2 flex-wrap">
@@ -162,6 +179,9 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               ) : (
                 <div className="flex items-center gap-2">
                   <span className="text-sm font-semibold text-[#f2ede4]">{activeName}</span>
+                  <span className="text-[10px] font-mono-hud text-[#93c5fd]">
+                    Lv.{xpInfo.level}
+                  </span>
                   <button
                     type="button"
                     onClick={() => setEditingName(true)}
@@ -172,9 +192,16 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   </button>
                 </div>
               )}
-              <span className="text-xs font-mono-hud text-[#b8a57a] border-l border-[#2d3442] pl-3">
-                {profile?.escapes ?? 0} Escapes · Lvl {profile?.highestLevel ?? 1}
-              </span>
+              <div className="flex items-center gap-2.5 border-l border-[#2d3442] pl-3 text-xs font-mono-hud">
+                <span className="inline-flex items-center gap-1 text-[#f5d08a]" title="Coins">
+                  <Coins className="w-3.5 h-3.5 text-[#f0c259]" />
+                  {(profile?.coins ?? 0).toLocaleString()}
+                </span>
+                <span className="inline-flex items-center gap-1 text-[#d8b4fe]" title="Gems">
+                  <Gem className="w-3.5 h-3.5 text-[#c084fc]" />
+                  {(profile?.gems ?? 0).toLocaleString()}
+                </span>
+              </div>
               {!user.emailVerified && (
                 <div className="flex items-center gap-2 border-l border-[#2d3442] pl-3">
                   <span className="text-[10px] font-mono-hud text-[#f5d08a] flex items-center gap-1">
@@ -253,9 +280,9 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           <span
-            className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-2 text-[10px] font-mono-hud uppercase border ${
+            className={`hidden md:inline-flex items-center gap-1.5 px-2.5 py-2 text-[10px] font-mono-hud uppercase border ${
               connectionState === 'connected'
                 ? 'bg-[#0e1513]/90 border-[#284d3b] text-[#6ee7b7]'
                 : 'bg-[#1c1012]/90 border-[#6e2427] text-[#fca5a5]'
@@ -272,6 +299,44 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 : 'Online'
               : 'Connecting'}
           </span>
+
+          <button
+            type="button"
+            onClick={onOpenShop}
+            className={`flex items-center gap-1.5 px-3 py-2 text-xs font-semibold tracking-wider uppercase border cursor-pointer ${
+              shopLive
+                ? 'bg-[#261d0e]/95 hover:bg-[#352812] border-[#a87e34] text-[#f5d08a]'
+                : 'bg-[#0e1118]/90 hover:bg-[#191f2b] border-[#2d3442] text-[#a6aebd]'
+            }`}
+          >
+            {shopLive ? (
+              <ShoppingBag className="w-3.5 h-3.5 text-[#f0c259]" />
+            ) : (
+              <Lock className="w-3.5 h-3.5 text-[#8f99ad]" />
+            )}
+            Shop
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenProfile}
+            className="flex items-center gap-1.5 bg-[#0e1118]/90 hover:bg-[#191f2b] border border-[#2d3442] px-3 py-2 text-xs font-semibold tracking-wider uppercase text-[#d8cfc0] cursor-pointer"
+          >
+            <UserIcon className="w-3.5 h-3.5 text-[#d9a650]" />
+            Profile
+          </button>
+
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={onOpenAdmin}
+              className="flex items-center gap-1.5 bg-[#261a0e]/95 hover:bg-[#362514] border border-[#d4a559] px-3 py-2 text-xs font-mono-hud font-bold tracking-wider uppercase text-[#f5d08a] cursor-pointer"
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              Admin
+            </button>
+          )}
+
           <button
             type="button"
             onClick={(e) => {
@@ -279,22 +344,12 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               onCycleGraphicsQuality();
             }}
             title="Cycle 3D Graphics Quality (Ultra / High / Performance)"
-            className="flex items-center gap-1.5 bg-[#0e1118]/90 hover:bg-[#191f2b] border border-[#2d3442] px-2.5 py-2 text-[10px] sm:text-xs font-mono-hud uppercase text-[#d4a559] cursor-pointer"
+            className="hidden sm:flex items-center gap-1.5 bg-[#0e1118]/90 hover:bg-[#191f2b] border border-[#2d3442] px-2.5 py-2 text-[10px] sm:text-xs font-mono-hud uppercase text-[#d4a559] cursor-pointer"
           >
             <Sparkles className="w-3.5 h-3.5" />
             {gfxLabel}
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              setRecordsOpen(true);
-              onLoadRecords();
-            }}
-            className="flex items-center gap-1.5 bg-[#0e1118]/90 hover:bg-[#191f2b] border border-[#2d3442] px-3 py-2 text-xs font-semibold tracking-wider uppercase text-[#d8cfc0] cursor-pointer"
-          >
-            <Trophy className="w-3.5 h-3.5 text-[#d9a650]" />
-            Records
-          </button>
+
           <button
             type="button"
             onClick={(e) => {
@@ -314,11 +369,10 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         {/* Bespoke inline SVG horror title plaque */}
         <svg
           viewBox="0 0 540 165"
-          className="w-full max-w-[400px] sm:max-w-[440px] h-auto mb-3 sm:mb-4 drop-shadow-[0_8px_24px_rgba(0,0,0,0.95)]"
+          className="w-full max-w-[390px] sm:max-w-[430px] h-auto mb-3 sm:mb-4 drop-shadow-[0_8px_24px_rgba(0,0,0,0.95)]"
           role="img"
           aria-label="DON'T GET CAUGHT!"
         >
-          {/* Distressed bronze/crimson rule lines & key emblem */}
           <line x1="2" y1="18" x2="170" y2="18" stroke="#9e2a2b" strokeWidth="2.5" />
           <circle cx="192" cy="18" r="7" fill="none" stroke="#d4a559" strokeWidth="2.2" />
           <line x1="199" y1="18" x2="230" y2="18" stroke="#d4a559" strokeWidth="2.2" />
@@ -401,50 +455,53 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 </div>
               </div>
 
-              {/* 10 Playable Survivor Characters with Stamina & Active Powers */}
-              <div className="bg-[#0c0f16]/94 border border-[#2f384a] p-2.5 sm:p-3">
+              {/* Selected Survivor Card -> Opens Full 3D Character Selection Modal */}
+              <button
+                type="button"
+                onClick={onOpenCharacters}
+                className="w-full text-left bg-[#0c0f16]/94 hover:bg-[#131825] border border-[#343f54] hover:border-[#d4a559] p-3 transition-colors cursor-pointer group"
+              >
                 <div className="flex items-center justify-between gap-2 mb-1.5">
-                  <label
-                    htmlFor="title-character-select"
-                    className="text-[10px] sm:text-[11px] font-mono-hud uppercase tracking-[0.16em] text-[#98a2b3]"
-                  >
-                    Survivor (10 Characters)
-                  </label>
-                  <span className="text-[10px] font-mono-hud text-[#93c5fd]">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span
+                      className="w-3 h-7 shrink-0 border border-white/25"
+                      style={{ backgroundColor: curChar.color }}
+                    />
+                    <div className="min-w-0">
+                      <div className="text-[10px] font-mono-hud uppercase tracking-[0.16em] text-[#d4a559]">
+                        {curChar.archetype}
+                      </div>
+                      <div className="text-sm font-bold text-[#f2ede4] truncate">
+                        {curChar.name}
+                      </div>
+                    </div>
+                  </div>
+                  <span className="flex items-center gap-1 text-[10px] font-mono-hud uppercase text-[#93c5fd] group-hover:text-white shrink-0">
+                    Characters <ChevronRight className="w-3.5 h-3.5" />
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2 text-[11px] text-[#cdd5e3] pt-1 border-t border-[#1e2636]">
+                  <span className="flex items-center gap-1.5 truncate">
+                    <Zap className="w-3.5 h-3.5 text-[#f0c259] shrink-0" />
+                    <strong className="text-[#f0c259] font-mono-hud uppercase">
+                      {curChar.powerName}
+                    </strong>
+                    {!powersLive && (
+                      <span className="text-[9px] font-mono-hud uppercase text-[#8f99ad]">
+                        (Launch)
+                      </span>
+                    )}
+                  </span>
+                  <span className="text-[10px] font-mono-hud text-[#9ba5b8] shrink-0">
                     HP {curChar.maxHealth} · STAM {curChar.maxStamina}
                   </span>
                 </div>
-                <div className="flex items-center gap-2 mb-2">
-                  <span
-                    className="w-3.5 h-8 shrink-0 border border-white/25"
-                    style={{ backgroundColor: curChar.color }}
-                  />
-                  <select
-                    id="title-character-select"
-                    value={curChar.id}
-                    onChange={(e) => onSelectCharacter(e.target.value)}
-                    className="flex-1 bg-[#080b10] border border-[#364054] px-2.5 py-1.5 text-xs sm:text-sm font-semibold text-[#f2ede4] focus:outline-none focus:border-[#d4a559] cursor-pointer"
-                  >
-                    {CHARACTERS.map((c, idx) => (
-                      <option key={c.id} value={c.id} className="bg-[#0d1017] text-[#f2ede4]">
-                        {idx + 1}. {c.name} — {c.role}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="flex items-start gap-1.5 text-[11px] leading-snug text-[#cdd5e3]">
-                  <Zap className="w-3.5 h-3.5 text-[#f0c259] shrink-0 mt-0.5" />
-                  <span>
-                    <strong className="text-[#f0c259] font-mono-hud uppercase">{curChar.powerName} [R]:</strong>{' '}
-                    {curChar.powerDescription}
-                  </span>
-                </div>
-              </div>
+              </button>
             </div>
           );
         })()}
 
-        {/* Primary Menu CTAs (<= 3 actions) */}
+        {/* Primary Menu CTAs */}
         <div className="flex flex-col sm:flex-row gap-3 max-w-md">
           <button
             type="button"
@@ -463,113 +520,23 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             Multiplayer (2–8)
           </button>
         </div>
+
+        {!releaseFlags.publicLaunched && (
+          <p className="mt-3 text-[11px] font-mono-hud text-[#9ba5b8] max-w-md">
+            {isAdmin && adminPreviewMode
+              ? 'Admin QA Test Mode Active — Shop & Character Powers unlocked for your session.'
+              : releaseFlags.announcement}
+          </p>
+        )}
       </div>
 
       {/* Bottom Safe-Margin Single Flat Control Hint Line */}
       <div className="relative z-10 px-6 sm:px-12 pb-4 sm:pb-5">
         <p className="font-mono-hud text-[10px] sm:text-xs tracking-wider text-[#9ba3b4] hud-text-shadow">
-          WASD Move · Shift Sprint · C Crouch · Space Jump · F Light · Click/G Fire (7 Ammo) · R Power · E Interact · Esc Pause
+          WASD Move · Shift Sprint · C Crouch · Space Jump · F Light · Click/G Fire · R Power · B Emote · E Interact · Esc Pause
         </p>
       </div>
-
-      {/* Leaderboard & Personal Match History Modal */}
-      {recordsOpen && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/75 p-4 pointer-events-auto">
-          <div className="w-full max-w-2xl max-h-[85vh] overflow-y-auto bg-[#0e1118] border border-[#3a4254] p-6 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-[#252b38] pb-3 mb-5">
-              <h2 className="font-display text-xl font-bold tracking-wider text-[#f2ede4]">
-                Survivor Records
-              </h2>
-              <button
-                type="button"
-                onClick={() => setRecordsOpen(false)}
-                className="px-3 py-1 text-xs uppercase tracking-wider bg-[#1a1f2b] hover:bg-[#262e40] text-[#d8cfc0] cursor-pointer"
-              >
-                Close
-              </button>
-            </div>
-
-            {!user ? (
-              <div className="py-8 text-center">
-                <p className="text-sm text-[#a6aebd] mb-4">
-                  Sign in or create an account to save your escapes, unlock career stats, and appear on the global survivor leaderboard.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRecordsOpen(false);
-                    onOpenAuth('login');
-                  }}
-                  className="px-5 py-2.5 bg-[#a62626] hover:bg-[#c22f2f] text-white text-xs font-semibold uppercase tracking-wider cursor-pointer"
-                >
-                  Sign In / Create Account
-                </button>
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                <div>
-                  <h3 className="text-xs font-mono-hud uppercase tracking-widest text-[#d4a559] mb-3">
-                    Top Survivors
-                  </h3>
-                  {leaderboard.length === 0 ? (
-                    <p className="text-xs text-[#8d96a8]">No escapes recorded yet. Be the first to survive!</p>
-                  ) : (
-                    <div className="space-y-2">
-                      {leaderboard.map((row, idx) => (
-                        <div
-                          key={row.uid}
-                          className="flex items-center justify-between bg-[#141822] border border-[#232a38] px-3 py-2 text-xs"
-                        >
-                          <span className="font-semibold text-[#f2ede4]">
-                            #{idx + 1} {row.displayName}
-                          </span>
-                          <span className="font-mono-hud text-[#b8a57a]">
-                            {row.escapes} Esc · Lvl {row.highestLevel}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                <div>
-                  <h3 className="text-xs font-mono-hud uppercase tracking-widest text-[#9ba3b4] mb-3">
-                    Your Recent Matches
-                  </h3>
-                  {matchHistory.length === 0 ? (
-                    <p className="text-xs text-[#8d96a8]">Complete a match to log your survival history.</p>
-                  ) : (
-                    <div className="space-y-2">
-                      {matchHistory.map((m) => (
-                        <div
-                          key={m.id}
-                          className="flex items-center justify-between bg-[#141822] border border-[#232a38] px-3 py-2 text-xs"
-                        >
-                          <div>
-                            <span
-                              className={
-                                m.outcome === 'escaped'
-                                  ? 'font-bold text-[#4ade80] uppercase'
-                                  : 'font-bold text-[#f87171] uppercase'
-                              }
-                            >
-                              {m.outcome}
-                            </span>
-                            <span className="text-[#9ba3b4] ml-2">Lvl {m.level}</span>
-                          </div>
-                          <span className="font-mono-hud text-[#c5ccd9]">
-                            {m.keysCollected}/5 Keys · {m.generatorsActivated}/3 Gen · {m.durationSec}s
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
     </div>
   );
 };
+

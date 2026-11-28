@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import type { CharacterModelStyle } from '../shared/characters';
+import { getShopItemById } from '../shared/shopCatalog';
 import type { MonsterAIState, PlayerAnimState } from '../shared/types';
 import { getGunConfig, type GunType } from '../shared/weapons';
 import type { SchoolTextureSet } from './textures';
@@ -26,8 +28,11 @@ export interface SurvivorRig {
   leftLeg: THREE.Group;
   rightLeg: THREE.Group;
   flashlightCone: THREE.Mesh;
-  nameSprite: THREE.Sprite;
+  powerAuraRing: THREE.Mesh;
+  powerAuraMat: THREE.MeshBasicMaterial;
+  nameSprite: THREE.Sprite | null;
   gaitPhase: number;
+  modelStyle: CharacterModelStyle;
 }
 
 export interface LockerRig {
@@ -347,26 +352,51 @@ function createNameplateSprite(name: string, colorHex: string): THREE.Sprite {
   return sprite;
 }
 
+export interface SurvivorModelOptions {
+  modelStyle?: CharacterModelStyle;
+  skinId?: string;
+  flashlightId?: string;
+  powerVfxId?: string;
+  showNameplate?: boolean;
+}
+
 /**
- * Composite 3D Survivor Character for multiplayer teammates (with floating name above head).
+ * Composite 3D Survivor Character with archetype-specific geometry, equipped skin,
+ * custom flashlight design, animated power aura, and multiplayer nameplate.
  */
 export function createSurvivorModel(
   name: string,
   colorHex: string,
-  textures: SchoolTextureSet
+  textures: SchoolTextureSet | null,
+  options: SurvivorModelOptions = {}
 ): SurvivorRig {
   const root = new THREE.Group();
-  addContactShadow(root, textures.contactShadow, 0.5);
+  if (textures) {
+    addContactShadow(root, textures.contactShadow, 0.52);
+  }
+
+  const modelStyle: CharacterModelStyle = options.modelStyle ?? 'survivor';
+  const skinItem = getShopItemById(options.skinId);
+  const flashItem = getShopItemById(options.flashlightId);
+  const vfxItem = getShopItemById(options.powerVfxId);
+
+  const primaryColorHex =
+    skinItem && skinItem.skinPrimaryHex ? skinItem.skinPrimaryHex : colorHex;
+  const accentColorHex =
+    skinItem && skinItem.skinAccentHex ? skinItem.skinAccentHex : '#242830';
+  const beamHex = flashItem?.flashlightBeamHex ?? 0xfff1cc;
+  const torchBodyHex = flashItem?.flashlightBodyHex ?? 0x20242a;
+  const powerHex = vfxItem?.powerVfxHex ?? 0xf0c259;
 
   const jacketMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color(colorHex),
-    roughness: 0.76,
-    metalness: 0.05,
+    color: new THREE.Color(primaryColorHex),
+    roughness: 0.72,
+    metalness: 0.08,
   });
   const pantsMat = new THREE.MeshStandardMaterial({
-    color: 0x242830,
-    roughness: 0.85,
-    metalness: 0.04,
+    color: new THREE.Color(accentColorHex),
+    roughness: 0.84,
+    metalness: 0.06,
   });
   const skinMat = new THREE.MeshStandardMaterial({
     color: 0xd9b092,
@@ -375,44 +405,135 @@ export function createSurvivorModel(
   });
   const packMat = new THREE.MeshStandardMaterial({
     color: 0x3b352c,
-    roughness: 0.88,
-    metalness: 0.08,
+    roughness: 0.86,
+    metalness: 0.1,
   });
   const metalMat = new THREE.MeshStandardMaterial({
-    color: 0x20242a,
+    color: torchBodyHex,
     roughness: 0.28,
-    metalness: 0.75,
+    metalness: 0.78,
+  });
+  const accentGlowMat = new THREE.MeshStandardMaterial({
+    color: powerHex,
+    emissive: powerHex,
+    emissiveIntensity: 1.4,
+    roughness: 0.25,
   });
 
   const body = new THREE.Group();
   body.position.y = 0.86;
   root.add(body);
 
-  const torso = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.62, 0.26), jacketMat);
+  const torsoW = modelStyle === 'survivor' || modelStyle === 'tactician' ? 0.5 : modelStyle === 'runner' ? 0.42 : 0.46;
+  const torso = new THREE.Mesh(new THREE.BoxGeometry(torsoW, 0.62, 0.26), jacketMat);
   torso.position.y = 0.31;
   torso.castShadow = true;
   body.add(torso);
 
-  // Survivor backpack
-  const backpack = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.44, 0.16), packMat);
+  // Survivor backpack (varies by archetype)
+  const backpack = new THREE.Mesh(
+    new THREE.BoxGeometry(modelStyle === 'runner' ? 0.26 : 0.34, modelStyle === 'runner' ? 0.36 : 0.44, 0.16),
+    packMat
+  );
   backpack.position.set(0, 0.33, -0.19);
   body.add(backpack);
 
-  // Head + beanie cap
+  // Head + Archetype-Specific Headgear & Accessories
   const head = new THREE.Group();
   head.position.set(0, 0.78, 0);
   body.add(head);
 
-  const skull = new THREE.Mesh(new THREE.SphereGeometry(0.17, 12, 10), skinMat);
+  const skull = new THREE.Mesh(new THREE.SphereGeometry(0.17, 14, 12), skinMat);
   skull.castShadow = true;
   head.add(skull);
 
-  const beanie = new THREE.Mesh(
-    new THREE.SphereGeometry(0.18, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.56),
-    jacketMat
-  );
-  beanie.position.y = 0.03;
-  head.add(beanie);
+  if (modelStyle === 'medic') {
+    // Medic white cap + crimson medical cross on chest & backpack
+    const whiteMat = new THREE.MeshStandardMaterial({ color: 0xeff6ff, roughness: 0.55 });
+    const redCrossMat = new THREE.MeshStandardMaterial({
+      color: 0xef4444,
+      emissive: 0x991b1b,
+      emissiveIntensity: 0.7,
+    });
+    const cap = new THREE.Mesh(new THREE.SphereGeometry(0.18, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.52), whiteMat);
+    cap.position.y = 0.03;
+    head.add(cap);
+    const crossV = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.15, 0.02), redCrossMat);
+    crossV.position.set(0, 0.34, 0.14);
+    const crossH = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.045, 0.02), redCrossMat);
+    crossH.position.set(0, 0.34, 0.14);
+    body.add(crossV, crossH);
+  } else if (modelStyle === 'engineer') {
+    // Yellow safety hard hat + glowing visor lamp + tool belt
+    const hatMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.35, metalness: 0.2 });
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(0.195, 14, 9, 0, Math.PI * 2, 0, Math.PI * 0.55), hatMat);
+    dome.position.y = 0.04;
+    const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.025, 14), hatMat);
+    brim.position.y = 0.04;
+    const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.05, 0.04), accentGlowMat);
+    lamp.position.set(0, 0.11, 0.19);
+    head.add(dome, brim, lamp);
+    const belt = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.08, 0.3), packMat);
+    belt.position.set(0, 0.06, 0);
+    body.add(belt);
+  } else if (modelStyle === 'ghost') {
+    // Hooded stealth cowl + glowing cyan spectral visor + cloak mantle
+    const cowlMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.85, metalness: 0.1 });
+    const hood = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.34, 10), cowlMat);
+    hood.position.set(0, 0.12, -0.02);
+    const visor = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.045, 0.06), accentGlowMat);
+    visor.position.set(0, 0.02, 0.15);
+    head.add(hood, visor);
+    const cloak = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.16, 0.34), cowlMat);
+    cloak.position.set(0, 0.56, -0.02);
+    body.add(cloak);
+  } else if (modelStyle === 'scout') {
+    // Recon tactical headset + antenna + chest scanner
+    const band = new THREE.Mesh(new THREE.TorusGeometry(0.18, 0.02, 8, 16, Math.PI), metalMat);
+    band.position.y = 0.03;
+    const earL = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.04, 10), metalMat);
+    earL.rotation.z = Math.PI / 2;
+    earL.position.set(-0.18, 0.02, 0);
+    const earR = earL.clone();
+    earR.position.x = 0.18;
+    const antenna = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.009, 0.28, 6), metalMat);
+    antenna.position.set(0.19, 0.16, -0.02);
+    const tip = new THREE.Mesh(new THREE.SphereGeometry(0.022, 8, 8), accentGlowMat);
+    tip.position.set(0.19, 0.3, -0.02);
+    head.add(band, earL, earR, antenna, tip);
+  } else if (modelStyle === 'runner') {
+    // Athletic sprint headband + chest racing stripe
+    const bandMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.5 });
+    const headband = new THREE.Mesh(new THREE.TorusGeometry(0.172, 0.024, 8, 18), bandMat);
+    headband.rotation.x = Math.PI / 2;
+    headband.position.y = 0.07;
+    head.add(headband);
+    const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.58, 0.275), bandMat);
+    stripe.position.y = 0.31;
+    body.add(stripe);
+  } else if (modelStyle === 'archivist') {
+    // Scholar brim hat + glowing occult lantern tag
+    const hatMat = new THREE.MeshStandardMaterial({ color: 0x3b2f26, roughness: 0.8 });
+    const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.025, 14), hatMat);
+    brim.position.y = 0.11;
+    const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 0.14, 12), hatMat);
+    crown.position.y = 0.18;
+    head.add(brim, crown);
+  } else {
+    // Survivor / Tactician beanie + armored shoulder pads
+    const beanie = new THREE.Mesh(
+      new THREE.SphereGeometry(0.18, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.56),
+      jacketMat
+    );
+    beanie.position.y = 0.03;
+    head.add(beanie);
+    const padGeo = new THREE.BoxGeometry(0.16, 0.1, 0.28);
+    const padL = new THREE.Mesh(padGeo, pantsMat);
+    padL.position.set(-0.26, 0.58, 0);
+    const padR = new THREE.Mesh(padGeo, pantsMat);
+    padR.position.set(0.26, 0.58, 0);
+    body.add(padL, padR);
+  }
 
   // Arms
   const leftArm = new THREE.Group();
@@ -429,19 +550,19 @@ export function createSurvivorModel(
   rightArm.add(rSleeve);
 
   // Held flashlight cylinder + subtle horizontal beam cone aligned along arm axis (-Y)
-  const torch = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.028, 0.22, 8), metalMat);
+  const torch = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.03, 0.23, 8), metalMat);
   torch.position.set(0, -0.56, 0);
   rightArm.add(torch);
 
   const coneMat = new THREE.MeshBasicMaterial({
-    color: 0xfff1cc,
+    color: beamHex,
     transparent: true,
-    opacity: 0.11,
+    opacity: 0.12,
     depthWrite: false,
     side: THREE.DoubleSide,
   });
-  const flashlightCone = new THREE.Mesh(new THREE.ConeGeometry(0.65, 3.6, 12, 1, true), coneMat);
-  flashlightCone.position.set(0, -2.45, 0);
+  const flashlightCone = new THREE.Mesh(new THREE.ConeGeometry(0.62, 3.4, 12, 1, true), coneMat);
+  flashlightCone.position.set(0, -2.35, 0);
   rightArm.add(flashlightCone);
   body.add(rightArm);
 
@@ -460,8 +581,26 @@ export function createSurvivorModel(
 
   root.add(leftLeg, rightLeg);
 
-  const nameSprite = createNameplateSprite(name, colorHex);
-  root.add(nameSprite);
+  // Power Cosmetic Aura Ring (visible during active character power!)
+  const powerAuraMat = new THREE.MeshBasicMaterial({
+    color: powerHex,
+    transparent: true,
+    opacity: 0.72,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const powerAuraRing = new THREE.Mesh(new THREE.RingGeometry(0.55, 0.74, 24), powerAuraMat);
+  powerAuraRing.rotation.x = -Math.PI / 2;
+  powerAuraRing.position.y = 0.08;
+  powerAuraRing.visible = false;
+  root.add(powerAuraRing);
+
+  let nameSprite: THREE.Sprite | null = null;
+  if (options.showNameplate !== false) {
+    nameSprite = createNameplateSprite(name, primaryColorHex);
+    root.add(nameSprite);
+  }
 
   return {
     root,
@@ -472,8 +611,11 @@ export function createSurvivorModel(
     leftLeg,
     rightLeg,
     flashlightCone,
+    powerAuraRing,
+    powerAuraMat,
     nameSprite,
     gaitPhase: 0,
+    modelStyle,
   };
 }
 
@@ -481,19 +623,95 @@ export function animateSurvivorRig(
   rig: SurvivorRig,
   dt: number,
   animState: PlayerAnimState,
-  flashlightOn: boolean
-): void {
-  rig.flashlightCone.visible = flashlightOn && animState !== 'hiding' && animState !== 'dead';
-
-  if (animState === 'dead') {
-    rig.root.visible = false;
-    return;
+  flashlightOn: boolean,
+  opts?: {
+    elapsed?: number;
+    powerActive?: boolean;
+    activeEmote?: string | null;
   }
-  if (animState === 'hiding') {
+): void {
+  const elapsed = opts?.elapsed ?? 0;
+  const powerActive = Boolean(opts?.powerActive);
+  const activeEmote = opts?.activeEmote ?? null;
+
+  rig.flashlightCone.visible = flashlightOn && animState !== 'hiding' && animState !== 'dead' && !activeEmote;
+
+  if (animState === 'dead' || animState === 'hiding') {
     rig.root.visible = false;
     return;
   }
   rig.root.visible = true;
+
+  // Power Aura VFX animation
+  rig.powerAuraRing.visible = powerActive;
+  if (powerActive) {
+    const pulse = 1 + Math.sin(elapsed * 8) * 0.16;
+    rig.powerAuraRing.scale.set(pulse, pulse, 1);
+    rig.powerAuraRing.position.y = 0.12 + Math.sin(elapsed * 4.5) * 0.08;
+    rig.powerAuraMat.opacity = 0.48 + Math.sin(elapsed * 10) * 0.24;
+  }
+
+  // Emote animations override idle arm/body poses cleanly!
+  if (activeEmote) {
+    const emoteItem = getShopItemById(activeEmote);
+    const kind = emoteItem?.emoteAnim ?? 'wave';
+    rig.leftLeg.rotation.x = THREE.MathUtils.damp(rig.leftLeg.rotation.x, 0, 10, dt);
+    rig.rightLeg.rotation.x = THREE.MathUtils.damp(rig.rightLeg.rotation.x, 0, 10, dt);
+
+    if (kind === 'wave') {
+      rig.rightArm.rotation.x = THREE.MathUtils.damp(rig.rightArm.rotation.x, -2.55, 12, dt);
+      rig.rightArm.rotation.z = Math.sin(elapsed * 11) * 0.35 + 0.35;
+      rig.leftArm.rotation.x = THREE.MathUtils.damp(rig.leftArm.rotation.x, 0, 10, dt);
+      rig.leftArm.rotation.z = THREE.MathUtils.damp(rig.leftArm.rotation.z, 0, 10, dt);
+      rig.body.position.y = 0.86 + Math.abs(Math.sin(elapsed * 4)) * 0.03;
+    } else if (kind === 'victory') {
+      const pump = Math.sin(elapsed * 9) * 0.32;
+      rig.leftArm.rotation.x = -2.6 + pump;
+      rig.rightArm.rotation.x = -2.6 - pump;
+      rig.leftArm.rotation.z = -0.35;
+      rig.rightArm.rotation.z = 0.35;
+      rig.body.position.y = 0.86 + Math.abs(Math.sin(elapsed * 9)) * 0.12;
+    } else if (kind === 'moonwalk') {
+      const step = Math.sin(elapsed * 8);
+      rig.leftLeg.rotation.x = step * 0.55;
+      rig.rightLeg.rotation.x = -step * 0.55;
+      rig.leftArm.rotation.x = -step * 0.45;
+      rig.rightArm.rotation.x = step * 0.45;
+      rig.body.rotation.y = Math.sin(elapsed * 4) * 0.28;
+      rig.body.position.y = 0.86 + Math.abs(Math.cos(elapsed * 8)) * 0.05;
+    } else if (kind === 'spooky') {
+      const sway = Math.sin(elapsed * 10);
+      rig.leftArm.rotation.x = -1.35;
+      rig.rightArm.rotation.x = -1.35;
+      rig.leftArm.rotation.z = -0.6 + sway * 0.45;
+      rig.rightArm.rotation.z = 0.6 + sway * 0.45;
+      rig.leftLeg.rotation.x = sway * 0.35;
+      rig.rightLeg.rotation.x = -sway * 0.35;
+      rig.head.rotation.z = sway * 0.3;
+      rig.body.position.y = 0.86 + Math.abs(sway) * 0.1;
+    } else {
+      // panic tremble
+      rig.leftArm.rotation.x = -2.1;
+      rig.rightArm.rotation.x = -2.1;
+      rig.leftArm.rotation.z = 0.35;
+      rig.rightArm.rotation.z = -0.35;
+      rig.head.rotation.y = Math.sin(elapsed * 22) * 0.26;
+      rig.body.position.y = 0.82;
+    }
+    return;
+  }
+
+  // Standard movement + distinct subtle archetype idle breathing
+  rig.leftArm.rotation.z = THREE.MathUtils.damp(rig.leftArm.rotation.z, 0, 10, dt);
+  rig.rightArm.rotation.z = THREE.MathUtils.damp(rig.rightArm.rotation.z, 0, 10, dt);
+  rig.body.rotation.y = THREE.MathUtils.damp(rig.body.rotation.y, 0, 10, dt);
+  rig.head.rotation.z = THREE.MathUtils.damp(rig.head.rotation.z, 0, 10, dt);
+  rig.head.rotation.y = THREE.MathUtils.damp(
+    rig.head.rotation.y,
+    rig.modelStyle === 'scout' ? Math.sin(elapsed * 1.4) * 0.25 : 0,
+    8,
+    dt
+  );
 
   const isMoving = animState === 'walk' || animState === 'sprint' || animState === 'crouch';
   const freq = animState === 'sprint' ? 11 : animState === 'crouch' ? 5 : 7.5;
@@ -513,7 +731,8 @@ export function animateSurvivorRig(
     dt
   );
 
-  const targetBodyY = animState === 'crouch' ? 0.62 : 0.86;
+  const idleBreath = !isMoving ? Math.sin(elapsed * (rig.modelStyle === 'runner' ? 3.2 : 2.1)) * 0.018 : 0;
+  const targetBodyY = (animState === 'crouch' ? 0.62 : 0.86) + idleBreath;
   rig.body.position.y = THREE.MathUtils.damp(rig.body.position.y, targetBodyY, 10, dt);
   rig.body.rotation.x = THREE.MathUtils.damp(
     rig.body.rotation.x,

@@ -22,6 +22,7 @@ import {
   handleActivatePower,
   handleFireGun,
   handlePlayerInteraction,
+  handleTriggerEmote,
   MAX_ROOM_PLAYERS,
   PLAYER_RADIUS,
   resetRoomForMatch,
@@ -29,6 +30,11 @@ import {
   stepRoomSimulation,
 } from './src/shared/gameRules.ts';
 import { getLevelConfig, TOTAL_LEVELS } from './src/shared/levels.ts';
+import {
+  ADMIN_OWNER_EMAIL,
+  DEFAULT_RELEASE_FLAGS,
+  type ReleaseFeatureFlags,
+} from './src/shared/shopCatalog.ts';
 import type {
   ClientWSMessage,
   GameEventMessage,
@@ -62,6 +68,24 @@ interface ManagedRoom {
   disconnectTimers: Map<string, DisconnectGraceEntry>; // playerId -> grace timer
   lastTickMs: number;
   lastActivityMs: number;
+}
+
+let serverFeatureFlags: ReleaseFeatureFlags = { ...DEFAULT_RELEASE_FLAGS };
+
+function isVerifiedAdmin(client: ClientMeta): boolean {
+  return Boolean(
+    client.authUid &&
+      client.authVerified &&
+      client.authEmail &&
+      client.authEmail.toLowerCase() === ADMIN_OWNER_EMAIL.toLowerCase()
+  );
+}
+
+function broadcastFeatureFlags(): void {
+  const msg: ServerWSMessage = { type: 'feature_flags', flags: serverFeatureFlags };
+  for (const client of clients.values()) {
+    sendMsg(client.ws, msg);
+  }
 }
 
 const rooms = new Map<string, ManagedRoom>();
@@ -304,7 +328,13 @@ async function handleMessage(client: ClientMeta, msg: ClientWSMessage): Promise<
         0,
         levelId,
         true,
-        msg.characterId
+        msg.characterId,
+        {
+          skinId: msg.skinId,
+          flashlightId: msg.flashlightId,
+          emoteId: msg.emoteId,
+          powerVfxId: msg.powerVfxId,
+        }
       );
       const now = Date.now();
       const roomState = createRoomState(code, host, levelId, maxPlayers, Math.random, {
@@ -383,7 +413,13 @@ async function handleMessage(client: ClientMeta, msg: ClientWSMessage): Promise<
         slotIdx,
         managed.state.levelId,
         false,
-        msg.characterId
+        msg.characterId,
+        {
+          skinId: msg.skinId,
+          flashlightId: msg.flashlightId,
+          emoteId: msg.emoteId,
+          powerVfxId: msg.powerVfxId,
+        }
       );
       managed.state.players.push(player);
       managed.clients.set(client.id, client);
@@ -399,6 +435,113 @@ async function handleMessage(client: ClientMeta, msg: ClientWSMessage): Promise<
         reconnectToken,
       });
       broadcastRoomState(managed);
+      broadcastRoomList();
+      return;
+    }
+
+    case 'quick_match': {
+      if (!client.authUid) {
+        sendMsg(client.ws, {
+          type: 'error',
+          message: 'Please sign in to your survivor account before joining public matchmaking.',
+        });
+        return;
+      }
+
+      // Find an open public lobby with available space, preferring most populated room
+      let bestRoom: ManagedRoom | null = null;
+      for (const managed of rooms.values()) {
+        if (
+          !managed.state.isPrivate &&
+          !managed.passwordHash &&
+          managed.state.phase === 'lobby' &&
+          managed.state.players.length < managed.state.maxPlayers
+        ) {
+          if (!bestRoom || managed.state.players.length > bestRoom.state.players.length) {
+            bestRoom = managed;
+          }
+        }
+      }
+
+      const cosmetics = {
+        skinId: msg.skinId,
+        flashlightId: msg.flashlightId,
+        emoteId: msg.emoteId,
+        powerVfxId: msg.powerVfxId,
+      };
+      const safeName = sanitizePlayerName(msg.playerName || 'Survivor');
+
+      if (bestRoom) {
+        removeClientFromRoom(client, false);
+        const slotIdx = bestRoom.state.players.length;
+        const player = createPlayerState(
+          client.id,
+          client.authUid,
+          safeName,
+          slotIdx,
+          bestRoom.state.levelId,
+          false,
+          msg.characterId,
+          cosmetics
+        );
+        bestRoom.state.players.push(player);
+        bestRoom.clients.set(client.id, client);
+        const reconnectToken = generateReconnectToken();
+        bestRoom.reconnectTokens.set(client.id, reconnectToken);
+        bestRoom.lastActivityMs = Date.now();
+        client.roomCode = bestRoom.state.roomCode;
+
+        sendMsg(client.ws, {
+          type: 'room_joined',
+          room: bestRoom.state,
+          playerId: client.id,
+          reconnectToken,
+        });
+        broadcastRoomState(bestRoom);
+        broadcastRoomList();
+        return;
+      }
+
+      // No public room open -> create a fresh public 8-player matchmaking lobby
+      removeClientFromRoom(client, false);
+      let code = generateRoomCode();
+      while (rooms.has(code)) code = generateRoomCode();
+      const levelId = Math.max(1, Math.min(TOTAL_LEVELS, Math.floor(msg.levelId || 1)));
+      const host = createPlayerState(
+        client.id,
+        client.authUid,
+        safeName,
+        0,
+        levelId,
+        true,
+        msg.characterId,
+        cosmetics
+      );
+      const now = Date.now();
+      const roomState = createRoomState(code, host, levelId, MAX_ROOM_PLAYERS, Math.random, {
+        roomName: 'Public Matchmaking Room',
+        isPrivate: false,
+        hasPassword: false,
+        createdAtMs: now,
+      });
+      const reconnectToken = generateReconnectToken();
+      const managed: ManagedRoom = {
+        state: roomState,
+        clients: new Map([[client.id, client]]),
+        passwordHash: null,
+        reconnectTokens: new Map([[client.id, reconnectToken]]),
+        disconnectTimers: new Map(),
+        lastTickMs: now,
+        lastActivityMs: now,
+      };
+      rooms.set(code, managed);
+      client.roomCode = code;
+      sendMsg(client.ws, {
+        type: 'room_joined',
+        room: roomState,
+        playerId: client.id,
+        reconnectToken,
+      });
       broadcastRoomList();
       return;
     }
@@ -505,6 +648,43 @@ async function handleMessage(client: ClientMeta, msg: ClientWSMessage): Promise<
       applyPlayerCharacter(player, msg.characterId);
       managed.lastActivityMs = Date.now();
       broadcastRoomState(managed);
+      return;
+    }
+
+    case 'update_cosmetics': {
+      if (!client.roomCode) return;
+      const managed = rooms.get(client.roomCode);
+      if (!managed) return;
+      const player = managed.state.players.find((p) => p.id === client.id);
+      if (!player) return;
+      if (typeof msg.skinId === 'string' && msg.skinId.length <= 48) player.skinId = msg.skinId;
+      if (typeof msg.flashlightId === 'string' && msg.flashlightId.length <= 48) player.flashlightId = msg.flashlightId;
+      if (typeof msg.emoteId === 'string' && msg.emoteId.length <= 48) player.emoteId = msg.emoteId;
+      if (typeof msg.powerVfxId === 'string' && msg.powerVfxId.length <= 48) player.powerVfxId = msg.powerVfxId;
+      managed.lastActivityMs = Date.now();
+      broadcastRoomState(managed);
+      return;
+    }
+
+    case 'admin_set_flags': {
+      if (!isVerifiedAdmin(client)) {
+        sendMsg(client.ws, {
+          type: 'error',
+          message: 'Administrator verification required to change release flags.',
+        });
+        return;
+      }
+      serverFeatureFlags = {
+        shopEnabled: Boolean(msg.shopEnabled),
+        characterPowersEnabled: Boolean(msg.characterPowersEnabled),
+        publicLaunched: Boolean(msg.publicLaunched),
+        disabledItemIds: Array.isArray(msg.disabledItemIds)
+          ? msg.disabledItemIds.filter((x): x is string => typeof x === 'string').slice(0, 80)
+          : [],
+        announcement: String(msg.announcement || '').trim().slice(0, 200),
+        updatedAtMs: Date.now(),
+      };
+      broadcastFeatureFlags();
       return;
     }
 
@@ -659,7 +839,28 @@ async function handleMessage(client: ClientMeta, msg: ClientWSMessage): Promise<
       if (!client.roomCode) return;
       const managed = rooms.get(client.roomCode);
       if (!managed || managed.state.phase !== 'playing') return;
+      const allowedByAdminPreview = Boolean(msg.adminPreview && isVerifiedAdmin(client));
+      if (!serverFeatureFlags.characterPowersEnabled && !allowedByAdminPreview) {
+        sendMsg(client.ws, {
+          type: 'error',
+          message: 'Character Powers are locked until the official public launch release.',
+        });
+        return;
+      }
       const events = handleActivatePower(managed.state, client.id, Date.now());
+      if (events.length > 0) {
+        managed.lastActivityMs = Date.now();
+        broadcastEvents(managed, events);
+        broadcastRoomState(managed);
+      }
+      return;
+    }
+
+    case 'trigger_emote': {
+      if (!client.roomCode) return;
+      const managed = rooms.get(client.roomCode);
+      if (!managed || managed.state.phase !== 'playing') return;
+      const events = handleTriggerEmote(managed.state, client.id, msg.emoteId, Date.now());
       if (events.length > 0) {
         managed.lastActivityMs = Date.now();
         broadcastEvents(managed, events);
@@ -738,6 +939,7 @@ async function startServer() {
     };
     clients.set(ws, meta);
     sendMsg(ws, { type: 'welcome', playerId: id });
+    sendMsg(ws, { type: 'feature_flags', flags: serverFeatureFlags });
     sendMsg(ws, { type: 'rooms_list', rooms: getRoomSummaries() });
 
     ws.on('message', (raw) => {
@@ -809,14 +1011,67 @@ async function startServer() {
     }
   }, 15_000);
 
+  const parseServerArgs = (argv: string[]): { cliPort: number | null; cliHost: string | null } => {
+    let cliPort: number | null = null;
+    let cliHost: string | null = null;
+    for (let i = 0; i < argv.length; i++) {
+      const arg = argv[i];
+      if (arg === '--port' || arg === '-p') {
+        const next = Number(argv[i + 1]);
+        if (Number.isInteger(next) && next > 0 && next <= 65535) {
+          cliPort = next;
+        }
+        i++;
+      } else if (arg.startsWith('--port=')) {
+        const next = Number(arg.slice('--port='.length));
+        if (Number.isInteger(next) && next > 0 && next <= 65535) {
+          cliPort = next;
+        }
+      } else if (arg === '--host' || arg === '-H') {
+        const next = argv[i + 1];
+        if (next && !next.startsWith('-')) {
+          cliHost = next;
+        }
+        i++;
+      } else if (arg.startsWith('--host=')) {
+        const next = arg.slice('--host='.length);
+        if (next) {
+          cliHost = next;
+        }
+      }
+    }
+    return { cliPort, cliHost };
+  };
+
   const isProd = process.env.NODE_ENV === 'production';
+  const { cliPort, cliHost } = parseServerArgs(process.argv.slice(2));
+  const envPort = Number(process.env.PORT);
+  const nginxPort = Number(process.env.NGINX_PORT);
+  const defaultAppPort = Number(process.env.DEFAULT_APP_PORT) || 3000;
+  const PORT =
+    cliPort ??
+    (!isProd && Number.isInteger(envPort) && envPort > 0 && envPort === nginxPort
+      ? defaultAppPort
+      : Number.isInteger(envPort) && envPort > 0
+        ? envPort
+        : defaultAppPort);
+  const HOST = cliHost || '0.0.0.0';
+
+  let vite: { close: () => Promise<void> } | null = null;
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
+    const disableWatch = process.env.DISABLE_HMR === 'true';
+    const viteServer = await createViteServer({
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: false,
+        watch: disableWatch ? null : undefined,
+      },
       appType: 'spa',
     });
-    app.use(vite.middlewares);
+    vite = viteServer;
+    app.use(viteServer.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
@@ -825,19 +1080,48 @@ async function startServer() {
     });
   }
 
-  const PORT = Number(process.env.PORT) || 3000;
-  server.listen(PORT, '0.0.0.0', () => {
-    console.log(`DON'T GET CAUGHT! online server running on http://0.0.0.0:${PORT}`);
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(PORT, HOST, () => {
+      server.off('error', reject);
+      console.log(`DON'T GET CAUGHT! online server running on http://${HOST}:${PORT}`);
+      resolve();
+    });
   });
 
+  let shuttingDown = false;
   const shutdown = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+
+    const forceExitTimer = setTimeout(() => {
+      process.exit(0);
+    }, 500);
+    forceExitTimer.unref();
+
     clearInterval(simInterval);
     clearInterval(reaperInterval);
     for (const managed of rooms.values()) {
       cleanupRoomTimers(managed);
     }
+    for (const ws of clients.keys()) {
+      try {
+        ws.terminate();
+      } catch {
+        // Ignore sockets already closed during shutdown.
+      }
+    }
     wss.close();
-    server.close(() => process.exit(0));
+    if (vite) {
+      void vite.close().catch(() => {});
+    }
+    if (typeof server.closeAllConnections === 'function') {
+      server.closeAllConnections();
+    }
+    server.close(() => {
+      clearTimeout(forceExitTimer);
+      process.exit(0);
+    });
   };
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);

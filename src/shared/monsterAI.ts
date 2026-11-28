@@ -1,17 +1,17 @@
-import { getCharacterConfig } from './characters';
+import { getCharacterConfig } from './characters.ts';
 import {
   findPath,
   gridToWorld,
   hasLineOfSight,
   resolveCircleWallCollision,
-} from './collision';
+} from './collision.ts';
 import type {
   GameEventMessage,
   LevelConfig,
   MonsterState,
   PlayerState,
   SecretPassageItem,
-} from './types';
+} from './types.ts';
 
 export const MONSTER_RADIUS = 0.55;
 export const MONSTER_ATTACK_RANGE = 2.2;

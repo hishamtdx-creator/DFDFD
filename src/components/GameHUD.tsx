@@ -12,6 +12,9 @@ import {
   Wifi,
   WifiOff,
   Sparkles,
+  Lock,
+  Smile,
+  Radar,
 } from 'lucide-react';
 import type { GraphicsQuality, HudSnapshot } from '../game/GameEngine';
 import type { ConnectionState } from '../network/multiplayerClient';
@@ -24,6 +27,7 @@ interface GameHUDProps {
   room: RoomSnapshot;
   hud: HudSnapshot;
   localPlayerId: string | null;
+  powersEnabled: boolean;
   muted: boolean;
   connectionState: ConnectionState;
   latencyMs: number | null;
@@ -35,6 +39,7 @@ interface GameHUDProps {
   onRequestPointerLock: () => void;
   onCycleSpectator: (delta: number) => void;
   onActivatePower: () => void;
+  onTriggerEmote: () => void;
   onFireGun: () => void;
   onMobileMove: (dx: number, dz: number) => void;
   onMobileLook: (dx: number, dy: number) => void;
@@ -56,6 +61,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   room,
   hud,
   localPlayerId,
+  powersEnabled,
   muted,
   connectionState,
   latencyMs,
@@ -67,6 +73,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onRequestPointerLock,
   onCycleSpectator,
   onActivatePower,
+  onTriggerEmote,
   onFireGun,
   onMobileMove,
   onMobileLook,
@@ -281,6 +288,28 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 />
               )
             )}
+            {/* Scout Recon Pulse: Reveal Uncollected Keys on Radar */}
+            {hud.scoutPulseActive &&
+              room.keys.map((k) =>
+                k.collected ? null : (
+                  <g key={k.id}>
+                    <circle
+                      cx={k.x / level.tileSize}
+                      cy={k.z / level.tileSize}
+                      r={0.85}
+                      fill="none"
+                      stroke="#38bdf8"
+                      strokeWidth={0.22}
+                    />
+                    <circle
+                      cx={k.x / level.tileSize}
+                      cy={k.z / level.tileSize}
+                      r={0.38}
+                      fill="#facc15"
+                    />
+                  </g>
+                )
+              )}
             {/* Teammates */}
             {room.players.map((p) =>
               !p.alive || p.escaped ? null : (
@@ -294,6 +323,12 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               )
             )}
           </svg>
+          {hud.scoutPulseActive && (
+            <div className="mt-1 flex items-center justify-center gap-1 text-[9px] font-mono-hud uppercase text-[#38bdf8]">
+              <Radar className="w-3 h-3 animate-pulse" />
+              Recon Active
+            </div>
+          )}
         </div>
       </div>
 
@@ -481,19 +516,34 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 </button>
               </div>
 
-              {!hud.pointerLocked && (
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
                   tabIndex={-1}
+                  disabled={hud.hiding}
                   onClick={(e) => {
                     e.currentTarget.blur();
-                    onRequestPointerLock();
+                    onTriggerEmote();
                   }}
-                  className="px-3 py-1.5 bg-[#0a0d14]/88 hover:bg-[#171d2b] border border-[#3a4459] text-[10px] font-mono-hud text-[#cbd5e1] cursor-pointer"
+                  className="px-2.5 py-1.5 bg-[#0a0d14]/88 hover:bg-[#171d2b] border border-[#3a4459] text-[10px] font-mono-hud uppercase text-[#d8cfc0] flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
                 >
-                  Click Viewport for Mouse Look
+                  <Smile className="w-3 h-3 text-[#f0c259]" />
+                  Emote [B]
                 </button>
-              )}
+                {!hud.pointerLocked && (
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      onRequestPointerLock();
+                    }}
+                    className="px-3 py-1.5 bg-[#0a0d14]/88 hover:bg-[#171d2b] border border-[#3a4459] text-[10px] font-mono-hud text-[#cbd5e1] cursor-pointer"
+                  >
+                    Click Viewport for Mouse Look
+                  </button>
+                )}
+              </div>
             </div>
           )}
 
@@ -639,50 +689,60 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               </div>
             </div>
 
-            {/* Character Active Power Button [R] */}
+            {/* Character Active Power Button [R] (Gated until Official Launch / Admin QA) */}
             <button
               type="button"
               tabIndex={-1}
-              disabled={!powerReady}
+              disabled={!powersEnabled || !powerReady}
               onClick={(e) => {
                 e.currentTarget.blur();
                 onActivatePower();
               }}
               className={`w-full text-left pt-1 pointer-events-auto cursor-pointer disabled:cursor-default ${
-                powerReady ? 'opacity-100' : 'opacity-85'
+                powersEnabled && powerReady ? 'opacity-100' : 'opacity-80'
               }`}
             >
               <div className="flex items-center justify-between text-[9px] sm:text-[10px] font-mono-hud uppercase tracking-wider mb-0.5">
                 <span className="flex items-center gap-1 text-[#f0c259] truncate">
-                  <Zap className="w-3 h-3 shrink-0" />
+                  {powersEnabled ? (
+                    <Zap className="w-3 h-3 shrink-0" />
+                  ) : (
+                    <Lock className="w-3 h-3 shrink-0 text-[#8f99ad]" />
+                  )}
                   {character.powerName} [R]
                 </span>
                 <span
                   className={`font-bold shrink-0 ml-1 ${
-                    powerActive
-                      ? 'text-[#4ade80]'
-                      : powerReady
-                        ? 'text-[#38bdf8]'
-                        : 'text-[#94a3b8]'
+                    !powersEnabled
+                      ? 'text-[#8f99ad]'
+                      : powerActive
+                        ? 'text-[#4ade80]'
+                        : powerReady
+                          ? 'text-[#38bdf8]'
+                          : 'text-[#94a3b8]'
                   }`}
                 >
-                  {powerActive
-                    ? `${hud.powerActiveTimer.toFixed(1)}s`
-                    : powerReady
-                      ? 'READY'
-                      : `${Math.ceil(hud.powerCooldownTimer)}s`}
+                  {!powersEnabled
+                    ? 'LAUNCH'
+                    : powerActive
+                      ? `${hud.powerActiveTimer.toFixed(1)}s`
+                      : powerReady
+                        ? 'READY'
+                        : `${Math.ceil(hud.powerCooldownTimer)}s`}
                 </span>
               </div>
               <div className="h-2 bg-[#131824] border border-[#3a455c] overflow-hidden">
                 <div
                   className={`h-full transition-all duration-100 ${
-                    powerActive
-                      ? 'bg-[#34d399]'
-                      : powerReady
-                        ? 'bg-[#d4a559]'
-                        : 'bg-[#64748b]'
+                    !powersEnabled
+                      ? 'bg-[#333c4d]'
+                      : powerActive
+                        ? 'bg-[#34d399]'
+                        : powerReady
+                          ? 'bg-[#d4a559]'
+                          : 'bg-[#64748b]'
                   }`}
-                  style={{ width: `${powerBarPct}%` }}
+                  style={{ width: `${powersEnabled ? powerBarPct : 0}%` }}
                 />
               </div>
             </button>
@@ -802,16 +862,22 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               <button
                 type="button"
                 onClick={onActivatePower}
-                disabled={hud.powerCooldownTimer > 0}
+                disabled={!powersEnabled || hud.powerCooldownTimer > 0}
                 className={`px-2 py-2 border text-[10px] font-mono-hud font-bold uppercase ${
-                  hud.powerActiveTimer > 0
-                    ? 'bg-[#123828]/95 border-[#34d399] text-[#6ee7b7]'
-                    : hud.powerCooldownTimer <= 0
-                      ? 'bg-[#2b2010]/95 border-[#d4a559] text-[#f5d08a]'
-                      : 'bg-[#11151f]/80 border-[#2d3546] text-[#64748b]'
+                  !powersEnabled
+                    ? 'bg-[#11151f]/80 border-[#2d3546] text-[#64748b]'
+                    : hud.powerActiveTimer > 0
+                      ? 'bg-[#123828]/95 border-[#34d399] text-[#6ee7b7]'
+                      : hud.powerCooldownTimer <= 0
+                        ? 'bg-[#2b2010]/95 border-[#d4a559] text-[#f5d08a]'
+                        : 'bg-[#11151f]/80 border-[#2d3546] text-[#64748b]'
                 }`}
               >
-                {hud.powerCooldownTimer > 0 ? `CD ${Math.ceil(hud.powerCooldownTimer)}s` : 'Power'}
+                {!powersEnabled
+                  ? 'Locked'
+                  : hud.powerCooldownTimer > 0
+                    ? `CD ${Math.ceil(hud.powerCooldownTimer)}s`
+                    : 'Power'}
               </button>
               <button
                 type="button"

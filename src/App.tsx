@@ -1,23 +1,33 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
+import { AdminPanelModal } from './components/AdminPanelModal';
 import { AuthModal, type AuthTab } from './components/AuthModal';
+import { CharacterSelectModal } from './components/CharacterSelectModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { GameHUD } from './components/GameHUD';
 import { LobbyModal } from './components/LobbyModal';
-import { StatusModals } from './components/StatusModals';
+import { ProfileModal } from './components/ProfileModal';
+import { ShopModal } from './components/ShopModal';
+import { StatusModals, type MatchRewardDisplay } from './components/StatusModals';
 import { TitleScreen } from './components/TitleScreen';
 import {
+  adminGrantTestCurrency,
   fetchLeaderboard,
   fetchMatchHistory,
   formatAuthError,
   getAuthIdToken,
+  isAdminUser,
   loadOrCreateProfile,
+  purchaseShopItem,
   recordMatchResult,
   refreshCurrentUser,
   resendVerificationEmail,
   sanitizeCallsign,
+  saveEquippedLoadout,
+  saveReleaseFlags,
   signOutUser,
   subscribeAuth,
+  subscribeReleaseFlags,
   updateSurvivorCallsign,
   type LeaderboardRow,
   type MatchHistoryRow,
@@ -25,6 +35,14 @@ import {
 } from './firebase/firebase';
 import { GameEngine, type GraphicsQuality, type HudSnapshot } from './game/GameEngine';
 import { MultiplayerClient, type ConnectionState } from './network/multiplayerClient';
+import {
+  DEFAULT_OWNED_ITEMS,
+  DEFAULT_RELEASE_FLAGS,
+  isCharacterUnlocked,
+  type ReleaseFeatureFlags,
+  type ShopCategory,
+  type ShopItem,
+} from './shared/shopCatalog';
 import type { GameEventMessage, RoomSnapshot, RoomSummary } from './shared/types';
 
 type ScreenState = 'title' | 'playing' | 'paused' | 'victory' | 'gameover';
@@ -59,6 +77,8 @@ const INITIAL_HUD: HudSnapshot = {
   playerZ: 0,
   playerYaw: 0,
   damageFlash: 0,
+  scoutPulseActive: false,
+  activeEmote: null,
 };
 
 function GameShell() {
@@ -66,7 +86,7 @@ function GameShell() {
   const engineRef = useRef<GameEngine | null>(null);
   const netRef = useRef<MultiplayerClient | null>(null);
 
-  // Firebase Auth & Firestore state
+  // Firebase Auth, Firestore Profile & Release Feature Flags
   const [user, setUser] = useState<User | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalTab, setAuthModalTab] = useState<AuthTab>('login');
@@ -74,6 +94,8 @@ function GameShell() {
   const [pendingLobbyAfterAuth, setPendingLobbyAfterAuth] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [profile, setProfile] = useState<SurvivorProfile | null>(null);
+  const [releaseFlags, setReleaseFlags] = useState<ReleaseFeatureFlags>(DEFAULT_RELEASE_FLAGS);
+  const [adminPreviewMode, setAdminPreviewMode] = useState(false);
   const [guestName, setGuestName] = useState(() => {
     try {
       return localStorage.getItem('dgc_guest_name') || 'Survivor';
@@ -83,6 +105,14 @@ function GameShell() {
   });
   const [leaderboard, setLeaderboard] = useState<LeaderboardRow[]>([]);
   const [matchHistory, setMatchHistory] = useState<MatchHistoryRow[]>([]);
+  const [matchRewards, setMatchRewards] = useState<MatchRewardDisplay | null>(null);
+
+  // Feature Modals
+  const [charactersOpen, setCharactersOpen] = useState(false);
+  const [shopOpen, setShopOpen] = useState(false);
+  const [shopInitialCategory, setShopInitialCategory] = useState<ShopCategory>('characters');
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [adminOpen, setAdminOpen] = useState(false);
 
   // Multiplayer, graphics & game UI state
   const [connectionState, setConnectionState] = useState<ConnectionState>('disconnected');
@@ -118,12 +148,28 @@ function GameShell() {
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [latestEvent, setLatestEvent] = useState<GameEventMessage | null>(null);
 
+  const isAdmin = isAdminUser(user);
+  const powersEnabled =
+    releaseFlags.characterPowersEnabled || (isAdmin && adminPreviewMode);
+  const ownedItemIds = profile?.ownedItemIds ?? DEFAULT_OWNED_ITEMS;
+
+  const activeCosmetics = {
+    skinId: profile?.equippedSkinId || 'skin_classic',
+    flashlightId: profile?.equippedFlashlightId || 'flash_halogen',
+    emoteId: profile?.equippedEmoteId || 'emote_wave',
+    powerVfxId: profile?.equippedPowerVfxId || 'vfx_standard',
+  };
+
   const screenRef = useRef<ScreenState>(screen);
   const roomRef = useRef<RoomSnapshot | null>(room);
   const playerIdRef = useRef<string | null>(playerId);
   const userRef = useRef<User | null>(user);
   const profileRef = useRef<SurvivorProfile | null>(profile);
   const selectedCharacterRef = useRef<string>(selectedCharacterId);
+  const cosmeticsRef = useRef(activeCosmetics);
+  const isAdminRef = useRef(isAdmin);
+  const adminPreviewRef = useRef(adminPreviewMode);
+  const powersEnabledRef = useRef(powersEnabled);
   const recordedMatchKeyRef = useRef<string | null>(null);
   const eventTimerRef = useRef<number | null>(null);
 
@@ -133,11 +179,21 @@ function GameShell() {
   userRef.current = user;
   profileRef.current = profile;
   selectedCharacterRef.current = selectedCharacterId;
+  cosmeticsRef.current = activeCosmetics;
+  isAdminRef.current = isAdmin;
+  adminPreviewRef.current = adminPreviewMode;
+  powersEnabledRef.current = powersEnabled;
 
   // Mirror state machine to document.body.dataset.state
   useEffect(() => {
     const bodyState =
-      screen === 'victory' ? 'gameover' : screen === 'paused' ? 'paused' : screen === 'playing' ? 'playing' : screen;
+      screen === 'victory'
+        ? 'gameover'
+        : screen === 'paused'
+          ? 'paused'
+          : screen === 'playing'
+            ? 'playing'
+            : screen;
     document.body.dataset.state = bodyState;
     engineRef.current?.setMode(
       screen === 'victory' || screen === 'gameover' ? 'gameover' : screen
@@ -158,6 +214,18 @@ function GameShell() {
     setGraphicsQuality((cur) => (cur === 'ultra' ? 'high' : cur === 'high' ? 'performance' : 'ultra'));
   }, []);
 
+  // Subscribe to global Release Feature Flags in Firestore (/config/releaseFlags)
+  useEffect(() => {
+    const unsub = subscribeReleaseFlags((flags) => {
+      setReleaseFlags(flags);
+      // If admin signed in and Firestore flags are newer than server defaults, sync to server
+      if (isAdminRef.current) {
+        netRef.current?.adminSetFlags(flags);
+      }
+    });
+    return () => unsub();
+  }, []);
+
   // Firebase auth subscription + WebSocket ID Token sync
   useEffect(() => {
     const unsub = subscribeAuth(async (firebaseUser) => {
@@ -168,6 +236,9 @@ function GameShell() {
         try {
           const loaded = await loadOrCreateProfile(firebaseUser);
           setProfile(loaded);
+          if (loaded.selectedCharacterId && isCharacterUnlocked(loaded.selectedCharacterId, loaded.ownedItemIds)) {
+            setSelectedCharacterId(loaded.selectedCharacterId);
+          }
           setAuthError(null);
         } catch (err) {
           console.error('Profile load failed:', err);
@@ -175,6 +246,8 @@ function GameShell() {
       } else {
         netRef.current?.authenticate(null);
         setProfile(null);
+        setAdminPreviewMode(false);
+        setAdminOpen(false);
       }
     });
     return () => unsub();
@@ -235,7 +308,11 @@ function GameShell() {
         net.sendInteract(action, targetId, holdDt);
       },
       onActivatePower: () => {
-        net.activatePower();
+        if (!powersEnabledRef.current) return;
+        net.activatePower(isAdminRef.current && adminPreviewRef.current);
+      },
+      onTriggerEmote: () => {
+        net.triggerEmote(cosmeticsRef.current.emoteId);
       },
       onFireGun: (yaw, pitch) => {
         net.fireGun(yaw, pitch);
@@ -253,12 +330,17 @@ function GameShell() {
       }
       if (incoming.phase === 'playing') {
         setLobbyOpen(false);
+        setCharactersOpen(false);
+        setShopOpen(false);
+        setProfileOpen(false);
+        setAdminOpen(false);
+        setMatchRewards(null);
         setScreen((cur) => (cur === 'paused' ? 'paused' : 'playing'));
       } else if (incoming.phase === 'victory' || incoming.phase === 'gameover') {
         setLobbyOpen(false);
         setScreen(incoming.phase);
 
-        // Persist match result to Firestore once per match end for signed-in users
+        // Persist match result, Coins, XP, Level-up Gems & Achievements to Firestore
         const matchKey = `${incoming.roomCode}-${incoming.levelId}-${Math.round(incoming.elapsedTime)}-${incoming.outcome}`;
         if (
           userRef.current &&
@@ -275,7 +357,15 @@ function GameShell() {
             durationSec: Math.max(1, Math.round(incoming.elapsedTime)),
             playersCount: incoming.players.length,
           })
-            .then((updated) => setProfile(updated))
+            .then((summary) => {
+              setProfile(summary.profile);
+              setMatchRewards({
+                coinsEarned: summary.coinsEarned,
+                gemsEarned: summary.gemsEarned,
+                xpEarned: summary.xpEarned,
+                newAchievements: summary.newAchievements,
+              });
+            })
             .catch((err) => console.error('Failed saving match result:', err));
         }
       }
@@ -288,6 +378,11 @@ function GameShell() {
     net.setCallbacks({
       onConnectionChange: (_connected, state) => setConnectionState(state),
       onLatencyUpdate: (ms) => setLatencyMs(ms),
+      onFeatureFlags: (flags) => {
+        setReleaseFlags((prev) =>
+          flags.updatedAtMs >= prev.updatedAtMs ? flags : prev
+        );
+      },
       onAuthResult: (ok, msg) => {
         if (!ok && msg) {
           setAuthError(msg);
@@ -295,7 +390,6 @@ function GameShell() {
       },
       onWelcome: (pid) => {
         setPlayerId(pid);
-        // Re-sync Firebase token if already signed in
         void getAuthIdToken().then((token) => {
           if (token) net.authenticate(token);
         });
@@ -309,6 +403,7 @@ function GameShell() {
             maxPlayers: 8,
             soloQuickStart: true,
             characterId: selectedCharacterRef.current,
+            ...cosmeticsRef.current,
           });
         }
       },
@@ -405,6 +500,8 @@ function GameShell() {
     await signOutUser();
     setProfile(null);
     setLobbyOpen(false);
+    setAdminOpen(false);
+    setAdminPreviewMode(false);
   }, []);
 
   const handleSaveCallsign = useCallback(async (newName: string) => {
@@ -439,9 +536,86 @@ function GameShell() {
     } catch {
       // ignore storage failure
     }
+    if (userRef.current && profileRef.current) {
+      void saveEquippedLoadout(userRef.current, profileRef.current, {
+        selectedCharacterId: characterId,
+      })
+        .then((updated) => setProfile(updated))
+        .catch((err) => console.error('Failed saving selected character:', err));
+    }
     if (roomRef.current && roomRef.current.phase === 'lobby') {
       netRef.current?.selectCharacter(characterId);
     }
+  }, []);
+
+  const handlePurchaseItem = useCallback(
+    async (itemId: string): Promise<{ ok: boolean; error?: string }> => {
+      if (!userRef.current || !profileRef.current) {
+        return { ok: false, error: 'Sign in to purchase items.' };
+      }
+      try {
+        const res = await purchaseShopItem(
+          userRef.current,
+          profileRef.current,
+          itemId,
+          releaseFlags.disabledItemIds
+        );
+        if (!res.ok) {
+          return { ok: false, error: res.reason };
+        }
+        setProfile(res.profile);
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : 'Purchase failed.' };
+      }
+    },
+    [releaseFlags.disabledItemIds]
+  );
+
+  const handleEquipItem = useCallback(async (item: ShopItem) => {
+    if (item.category === 'characters' && item.characterId) {
+      handleSelectCharacter(item.characterId);
+      return;
+    }
+    const patch: Partial<
+      Pick<
+        SurvivorProfile,
+        'equippedSkinId' | 'equippedFlashlightId' | 'equippedEmoteId' | 'equippedPowerVfxId'
+      >
+    > = {};
+    if (item.category === 'skins') patch.equippedSkinId = item.id;
+    if (item.category === 'flashlights') patch.equippedFlashlightId = item.id;
+    if (item.category === 'emotes') patch.equippedEmoteId = item.id;
+    if (item.category === 'power_cosmetics') patch.equippedPowerVfxId = item.id;
+
+    if (userRef.current && profileRef.current) {
+      const updated = await saveEquippedLoadout(userRef.current, profileRef.current, patch);
+      setProfile(updated);
+      netRef.current?.updateCosmetics({
+        skinId: updated.equippedSkinId,
+        flashlightId: updated.equippedFlashlightId,
+        emoteId: updated.equippedEmoteId,
+        powerVfxId: updated.equippedPowerVfxId,
+      });
+    }
+  }, [handleSelectCharacter]);
+
+  const handleSaveReleaseFlags = useCallback(async (next: ReleaseFeatureFlags) => {
+    if (!userRef.current) return;
+    await saveReleaseFlags(userRef.current, next);
+    setReleaseFlags(next);
+    netRef.current?.adminSetFlags(next);
+  }, []);
+
+  const handleGrantTestCurrency = useCallback(async (addCoins: number, addGems: number) => {
+    if (!userRef.current || !profileRef.current) return;
+    const updated = await adminGrantTestCurrency(
+      userRef.current,
+      profileRef.current,
+      addCoins,
+      addGems
+    );
+    setProfile(updated);
   }, []);
 
   const handleQuickStart = useCallback(() => {
@@ -459,11 +633,11 @@ function GameShell() {
       maxPlayers: 8,
       soloQuickStart: true,
       characterId: selectedCharacterId,
+      ...cosmeticsRef.current,
     });
   }, [activePlayerName, selectedLevel, selectedCharacterId]);
 
   const handleOpenLobby = useCallback(() => {
-    // Protect online multiplayer rooms behind real player authentication
     if (!userRef.current) {
       setPendingLobbyAfterAuth(true);
       handleOpenAuth('login', 'Sign in or create a free survivor account to play online multiplayer (2–8 players).');
@@ -473,6 +647,35 @@ function GameShell() {
     setLobbyOpen(true);
     netRef.current?.requestRoomList();
   }, [handleOpenAuth]);
+
+  const handleQuickMatch = useCallback(async () => {
+    setLobbyError(null);
+    const token = await getAuthIdToken();
+    if (token) netRef.current?.authenticate(token);
+    netRef.current?.quickMatch({
+      playerName: activePlayerName,
+      characterId: selectedCharacterId,
+      levelId: selectedLevel,
+      ...cosmeticsRef.current,
+    });
+  }, [activePlayerName, selectedCharacterId, selectedLevel]);
+
+  const handleCreateFriendsLobby = useCallback(async () => {
+    setLobbyError(null);
+    const token = await getAuthIdToken();
+    if (token) netRef.current?.authenticate(token);
+    netRef.current?.createRoom({
+      playerName: activePlayerName,
+      uid: userRef.current?.uid ?? null,
+      levelId: selectedLevel,
+      maxPlayers: 8,
+      roomName: `${activePlayerName}'s Friends Lobby`,
+      isPrivate: true,
+      soloQuickStart: false,
+      characterId: selectedCharacterId,
+      ...cosmeticsRef.current,
+    });
+  }, [activePlayerName, selectedLevel, selectedCharacterId]);
 
   const handleCreateRoom = useCallback(
     async (opts: {
@@ -495,6 +698,7 @@ function GameShell() {
         roomPassword: opts.roomPassword,
         soloQuickStart: false,
         characterId: selectedCharacterId,
+        ...cosmeticsRef.current,
       });
     },
     [activePlayerName, selectedCharacterId]
@@ -510,7 +714,8 @@ function GameShell() {
         activePlayerName,
         userRef.current?.uid ?? null,
         selectedCharacterId,
-        roomPassword
+        roomPassword,
+        cosmeticsRef.current
       );
     },
     [activePlayerName, selectedCharacterId]
@@ -536,6 +741,7 @@ function GameShell() {
       document.activeElement.blur();
     }
     recordedMatchKeyRef.current = null;
+    setMatchRewards(null);
     setScreen('playing');
     netRef.current?.restartMatch(levelId);
   }, []);
@@ -558,6 +764,8 @@ function GameShell() {
   }, []);
 
   const isHost = Boolean(room && playerId && room.hostId === playerId);
+  const anyModalOpen =
+    lobbyOpen || authModalOpen || charactersOpen || shopOpen || profileOpen || adminOpen;
 
   return (
     <div className="relative w-full h-full overflow-hidden bg-[#06070a]">
@@ -573,6 +781,10 @@ function GameShell() {
         <TitleScreen
           user={user}
           profile={profile}
+          isAdmin={isAdmin}
+          adminPreviewMode={adminPreviewMode}
+          releaseFlags={releaseFlags}
+          anyModalOpen={anyModalOpen}
           guestName={guestName}
           onChangeGuestName={handleChangeGuestName}
           onSaveCallsign={handleSaveCallsign}
@@ -583,19 +795,87 @@ function GameShell() {
           selectedLevel={selectedLevel}
           onSelectLevel={setSelectedLevel}
           selectedCharacterId={selectedCharacterId}
-          onSelectCharacter={handleSelectCharacter}
           graphicsQuality={graphicsQuality}
           onCycleGraphicsQuality={handleCycleGraphicsQuality}
           onQuickStart={handleQuickStart}
           onOpenLobby={handleOpenLobby}
+          onOpenCharacters={() => setCharactersOpen(true)}
+          onOpenShop={() => {
+            setShopInitialCategory('characters');
+            setShopOpen(true);
+          }}
+          onOpenProfile={() => {
+            setProfileOpen(true);
+            handleLoadRecords();
+          }}
+          onOpenAdmin={() => setAdminOpen(true)}
           muted={muted}
           onToggleMute={handleToggleMute}
           connectionState={connectionState}
           latencyMs={latencyMs}
-          leaderboard={leaderboard}
-          matchHistory={matchHistory}
-          onLoadRecords={handleLoadRecords}
           authError={authError}
+        />
+      )}
+
+      {/* Character Selection & 3D Showcase Modal */}
+      <CharacterSelectModal
+        open={charactersOpen && screen === 'title'}
+        onClose={() => setCharactersOpen(false)}
+        selectedCharacterId={selectedCharacterId}
+        ownedItemIds={ownedItemIds}
+        equippedSkinId={activeCosmetics.skinId}
+        equippedFlashlightId={activeCosmetics.flashlightId}
+        equippedEmoteId={activeCosmetics.emoteId}
+        equippedPowerVfxId={activeCosmetics.powerVfxId}
+        releaseFlags={releaseFlags}
+        adminPreviewMode={isAdmin && adminPreviewMode}
+        onSelectCharacter={handleSelectCharacter}
+        onOpenShopForCharacter={() => {
+          setCharactersOpen(false);
+          setShopInitialCategory('characters');
+          setShopOpen(true);
+        }}
+      />
+
+      {/* Blackwood Supply Shop Modal (Pre-Launch Gated by Admin Feature Flags) */}
+      <ShopModal
+        open={shopOpen && screen === 'title'}
+        onClose={() => setShopOpen(false)}
+        isSignedIn={Boolean(user)}
+        profile={profile}
+        selectedCharacterId={selectedCharacterId}
+        releaseFlags={releaseFlags}
+        adminPreviewMode={isAdmin && adminPreviewMode}
+        initialCategory={shopInitialCategory}
+        onOpenAuth={() => {
+          setShopOpen(false);
+          handleOpenAuth('login', 'Sign in to earn Coins/Gems and unlock characters & cosmetics.');
+        }}
+        onPurchaseItem={handlePurchaseItem}
+        onEquipItem={handleEquipItem}
+      />
+
+      {/* Survivor Profile, Stats, Achievements & Records Modal */}
+      <ProfileModal
+        open={profileOpen && screen === 'title'}
+        onClose={() => setProfileOpen(false)}
+        user={user}
+        profile={profile}
+        leaderboard={leaderboard}
+        matchHistory={matchHistory}
+        onOpenAuth={() => handleOpenAuth('login')}
+      />
+
+      {/* Administrator-Only Publishing & Feature Flag Dashboard */}
+      {isAdmin && (
+        <AdminPanelModal
+          open={adminOpen && screen === 'title'}
+          onClose={() => setAdminOpen(false)}
+          releaseFlags={releaseFlags}
+          adminPreviewMode={adminPreviewMode}
+          onToggleAdminPreviewMode={() => setAdminPreviewMode((v) => !v)}
+          onSaveFlags={handleSaveReleaseFlags}
+          onGrantTestCurrency={handleGrantTestCurrency}
         />
       )}
 
@@ -625,6 +905,7 @@ function GameShell() {
           }
         }}
         selectedCharacterId={selectedCharacterId}
+        ownedItemIds={ownedItemIds}
         onSelectCharacter={handleSelectCharacter}
         playerId={playerId}
         connectionState={connectionState}
@@ -634,6 +915,8 @@ function GameShell() {
         initialJoinCode={initialJoinCode}
         errorMessage={lobbyError}
         onRefreshRooms={() => netRef.current?.requestRoomList()}
+        onQuickMatch={() => void handleQuickMatch()}
+        onCreateFriendsLobby={() => void handleCreateFriendsLobby()}
         onCreateRoom={(opts) => void handleCreateRoom(opts)}
         onJoinRoom={(code, pwd) => void handleJoinRoom(code, pwd)}
         onLeaveRoom={handleLeaveRoom}
@@ -650,6 +933,7 @@ function GameShell() {
           room={room}
           hud={hud}
           localPlayerId={playerId}
+          powersEnabled={powersEnabled}
           muted={muted}
           connectionState={connectionState}
           latencyMs={latencyMs}
@@ -661,6 +945,7 @@ function GameShell() {
           onRequestPointerLock={() => engineRef.current?.requestPointerLock()}
           onCycleSpectator={(d) => engineRef.current?.cycleSpectator(d)}
           onActivatePower={() => engineRef.current?.triggerPower()}
+          onTriggerEmote={() => engineRef.current?.triggerEmote()}
           onFireGun={() => engineRef.current?.triggerFireGun()}
           onMobileMove={(dx, dz) => engineRef.current?.setMobileMove(dx, dz)}
           onMobileLook={(dx, dy) => engineRef.current?.addLookDelta(dx, dy)}
@@ -678,6 +963,7 @@ function GameShell() {
           mode={screen}
           room={room}
           isHost={isHost}
+          matchRewards={matchRewards}
           onResume={() => setScreen('playing')}
           onRestart={handleRestartMatch}
           onReturnLobby={handleReturnLobby}
@@ -695,3 +981,4 @@ export default function App() {
     </ErrorBoundary>
   );
 }
+

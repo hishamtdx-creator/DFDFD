@@ -1,11 +1,21 @@
 import React from 'react';
+import { Award, Coins, Gem, Sparkles } from 'lucide-react';
 import { LEVELS } from '../shared/levels';
+import { ACHIEVEMENTS } from '../shared/shopCatalog';
 import type { RoomSnapshot } from '../shared/types';
+
+export interface MatchRewardDisplay {
+  coinsEarned: number;
+  gemsEarned: number;
+  xpEarned: number;
+  newAchievements: string[];
+}
 
 interface StatusModalsProps {
   mode: 'playing' | 'paused' | 'victory' | 'gameover';
   room: RoomSnapshot | null;
   isHost: boolean;
+  matchRewards: MatchRewardDisplay | null;
   onResume: () => void;
   onRestart: (levelId?: number) => void;
   onReturnLobby: () => void;
@@ -16,6 +26,7 @@ export const StatusModals: React.FC<StatusModalsProps> = ({
   mode,
   room,
   isHost,
+  matchRewards,
   onResume,
   onRestart,
   onReturnLobby,
@@ -144,6 +155,43 @@ export const StatusModals: React.FC<StatusModalsProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Earned Currencies, XP & Achievements */}
+        {matchRewards && (
+          <div className="bg-[#111622] border border-[#3a3222] p-3.5 mb-5 space-y-2">
+            <div className="text-[10px] font-mono-hud uppercase tracking-widest text-[#d4a559]">
+              Match Rewards Saved to Profile
+            </div>
+            <div className="flex flex-wrap items-center gap-4 text-xs font-mono-hud">
+              <span className="inline-flex items-center gap-1.5 text-[#f5d08a] font-bold">
+                <Coins className="w-3.5 h-3.5" /> +{matchRewards.coinsEarned} Coins
+              </span>
+              <span className="inline-flex items-center gap-1.5 text-[#93c5fd] font-bold">
+                <Sparkles className="w-3.5 h-3.5" /> +{matchRewards.xpEarned} XP
+              </span>
+              {matchRewards.gemsEarned > 0 && (
+                <span className="inline-flex items-center gap-1.5 text-[#d8b4fe] font-bold">
+                  <Gem className="w-3.5 h-3.5" /> +{matchRewards.gemsEarned} Gems
+                </span>
+              )}
+            </div>
+            {matchRewards.newAchievements.length > 0 && (
+              <div className="pt-1.5 border-t border-[#242c3d] flex flex-wrap gap-2">
+                {matchRewards.newAchievements.map((id) => {
+                  const def = ACHIEVEMENTS.find((a) => a.id === id);
+                  return (
+                    <span
+                      key={id}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 bg-[#142b1f] border border-[#2f855a] text-[10px] font-mono-hud text-[#86efac]"
+                    >
+                      <Award className="w-3 h-3" /> {def?.title ?? id}
+                    </span>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Actions */}
         <div className="flex flex-col sm:flex-row gap-3">

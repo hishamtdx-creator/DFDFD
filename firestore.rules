@@ -15,6 +15,12 @@ service cloud.firestore {
       return key is string && key.size() >= 2 && key.size() <= 24 && key.matches('^[a-z0-9_\\-]+$');
     }
 
+    function isValidItemList(arr, maxLen) {
+      return arr is list
+        && arr.size() <= maxLen
+        && (arr.size() == 0 || (arr[0] is string && arr[0].size() >= 1 && arr[0].size() <= 48));
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -31,6 +37,10 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function isAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'hishamtdx@gmail.com';
+    }
+
     function isOwner(userId) {
       return isSignedIn() && request.auth.uid == userId;
     }
@@ -42,8 +52,13 @@ service cloud.firestore {
         'keysFound', 'generatorsFixed', 'highestLevel', 'createdAt', 'updatedAt'
       ])
       && data.keys().hasOnly([
-        'uid', 'displayName', 'gamesPlayed', 'escapes',
-        'keysFound', 'generatorsFixed', 'highestLevel', 'createdAt', 'updatedAt'
+        'uid', 'displayName', 'gamesPlayed', 'escapes', 'losses',
+        'keysFound', 'generatorsFixed', 'highestLevel',
+        'level', 'xp', 'coins', 'gems',
+        'selectedCharacterId', 'equippedSkinId', 'equippedFlashlightId',
+        'equippedEmoteId', 'equippedPowerVfxId',
+        'ownedItemIds', 'achievements',
+        'createdAt', 'updatedAt'
       ])
       && isValidId(data.uid)
       && data.uid == request.auth.uid
@@ -52,10 +67,41 @@ service cloud.firestore {
       && data.displayName.size() <= 24
       && data.gamesPlayed is int && data.gamesPlayed >= 0 && data.gamesPlayed <= 100000
       && data.escapes is int && data.escapes >= 0 && data.escapes <= 100000
+      && (!('losses' in data) || (data.losses is int && data.losses >= 0 && data.losses <= 100000))
       && data.keysFound is int && data.keysFound >= 0 && data.keysFound <= 500000
       && data.generatorsFixed is int && data.generatorsFixed >= 0 && data.generatorsFixed <= 300000
       && data.highestLevel is int && data.highestLevel >= 1 && data.highestLevel <= 50
+      && (!('level' in data) || (data.level is int && data.level >= 1 && data.level <= 100))
+      && (!('xp' in data) || (data.xp is int && data.xp >= 0 && data.xp <= 10000000))
+      && (!('coins' in data) || (data.coins is int && data.coins >= 0 && data.coins <= 5000000))
+      && (!('gems' in data) || (data.gems is int && data.gems >= 0 && data.gems <= 500000))
+      && (!('selectedCharacterId' in data) || (data.selectedCharacterId is string && data.selectedCharacterId.size() >= 1 && data.selectedCharacterId.size() <= 32))
+      && (!('equippedSkinId' in data) || (data.equippedSkinId is string && data.equippedSkinId.size() >= 1 && data.equippedSkinId.size() <= 48))
+      && (!('equippedFlashlightId' in data) || (data.equippedFlashlightId is string && data.equippedFlashlightId.size() >= 1 && data.equippedFlashlightId.size() <= 48))
+      && (!('equippedEmoteId' in data) || (data.equippedEmoteId is string && data.equippedEmoteId.size() >= 1 && data.equippedEmoteId.size() <= 48))
+      && (!('equippedPowerVfxId' in data) || (data.equippedPowerVfxId is string && data.equippedPowerVfxId.size() >= 1 && data.equippedPowerVfxId.size() <= 48))
+      && (!('ownedItemIds' in data) || isValidItemList(data.ownedItemIds, 80))
+      && (!('achievements' in data) || isValidItemList(data.achievements, 30))
       && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidReleaseConfig(data) {
+      return data.keys().hasAll([
+        'shopEnabled', 'characterPowersEnabled', 'publicLaunched',
+        'disabledItemIds', 'announcement', 'updatedBy', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'shopEnabled', 'characterPowersEnabled', 'publicLaunched',
+        'disabledItemIds', 'announcement', 'updatedBy', 'updatedAt'
+      ])
+      && data.shopEnabled is bool
+      && data.characterPowersEnabled is bool
+      && data.publicLaunched is bool
+      && isValidItemList(data.disabledItemIds, 80)
+      && data.announcement is string && data.announcement.size() <= 200
+      && isValidId(data.updatedBy)
+      && data.updatedBy == request.auth.uid
       && data.updatedAt is timestamp;
     }
 
@@ -118,7 +164,9 @@ service cloud.firestore {
         && isOwner(userId)
         && isValidUserProfile(incoming())
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && (!('coins' in incoming()) || incoming().coins <= 250)
+        && (!('gems' in incoming()) || incoming().gems <= 20);
       allow update: if isVerifiedUser()
         && isValidId(userId)
         && isOwner(userId)
@@ -129,9 +177,44 @@ service cloud.firestore {
         && (
           incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
           || incoming().diff(existing()).affectedKeys().hasOnly([
-            'gamesPlayed', 'escapes', 'keysFound', 'generatorsFixed', 'highestLevel', 'updatedAt'
+            'selectedCharacterId', 'equippedSkinId', 'equippedFlashlightId',
+            'equippedEmoteId', 'equippedPowerVfxId', 'updatedAt'
           ])
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'coins', 'gems', 'ownedItemIds', 'updatedAt'
+            ])
+            && (isAdmin() || (
+              incoming().coins <= (('coins' in existing()) ? existing().coins : 0)
+              && incoming().gems <= (('gems' in existing()) ? existing().gems : 0)
+            ))
+          )
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'gamesPlayed', 'escapes', 'losses', 'keysFound', 'generatorsFixed',
+              'highestLevel', 'level', 'xp', 'coins', 'gems', 'achievements', 'updatedAt'
+            ])
+            && incoming().coins <= (('coins' in existing()) ? existing().coins : 0) + 600
+            && incoming().gems <= (('gems' in existing()) ? existing().gems : 0) + 60
+          )
         );
+      allow delete: if false;
+    }
+
+    // Collection: /config/{configId} (Publicly readable feature flags; Admin-only writes)
+    match /config/{configId} {
+      allow get: if isValidId(configId) && configId == 'releaseFlags';
+      allow list: if false;
+      allow create: if isAdmin()
+        && isValidId(configId)
+        && configId == 'releaseFlags'
+        && isValidReleaseConfig(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(configId)
+        && configId == 'releaseFlags'
+        && isValidReleaseConfig(incoming())
+        && incoming().updatedAt == request.time;
       allow delete: if false;
     }
 

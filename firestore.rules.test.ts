@@ -149,4 +149,15 @@ test('firestore.rules enforces all Eight Pillars and Dirty Dozen payloads are de
   assert.equal(simulateUsernameClaimCreate(attacker, 'ghost_01', validClaim, false), true); // valid claim
   // Valid profile write succeeds
   assert.equal(simulateUserProfileWrite(attacker, 'attacker_1', validProfile), true);
+
+  // 13. Admin-only /config/releaseFlags RBAC & anti-inflation currency bounds
+  assert.ok(rulesText.includes('function isAdmin()'));
+  assert.ok(rulesText.includes("request.auth.token.email == 'hishamtdx@gmail.com'"));
+  assert.ok(rulesText.includes('match /config/{configId}'));
+  assert.ok(rulesText.includes("allow get: if isValidId(configId) && configId == 'releaseFlags';"));
+  assert.ok(rulesText.includes('allow create: if isAdmin()'));
+  assert.ok(rulesText.includes('allow update: if isAdmin()'));
+  assert.ok(rulesText.includes("incoming().coins <= (('coins' in existing()) ? existing().coins : 0) + 600"));
+  assert.ok(rulesText.includes("incoming().gems <= (('gems' in existing()) ? existing().gems : 0) + 60"));
 });
+

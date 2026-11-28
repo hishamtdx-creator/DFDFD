@@ -2,7 +2,7 @@
   "entities": {
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Private survivor profile and career statistics for an authenticated player.",
+      "description": "Private survivor profile, economy balance, cosmetics loadout, progression, achievements, and career statistics.",
       "type": "object",
       "properties": {
         "uid": {
@@ -23,7 +23,11 @@
         },
         "escapes": {
           "type": "integer",
-          "description": "Total successful escapes."
+          "description": "Total successful escapes (wins)."
+        },
+        "losses": {
+          "type": "integer",
+          "description": "Total caught or timed-out matches."
         },
         "keysFound": {
           "type": "integer",
@@ -36,6 +40,55 @@
         "highestLevel": {
           "type": "integer",
           "description": "Highest level reached (1 to 50)."
+        },
+        "level": {
+          "type": "integer",
+          "description": "Player progression level (1 to 100)."
+        },
+        "xp": {
+          "type": "integer",
+          "description": "Cumulative player experience points."
+        },
+        "coins": {
+          "type": "integer",
+          "description": "Soft currency earned from matches and objectives."
+        },
+        "gems": {
+          "type": "integer",
+          "description": "Special currency earned from achievements and events."
+        },
+        "selectedCharacterId": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Currently selected playable character ID."
+        },
+        "equippedSkinId": {
+          "type": "string",
+          "maxLength": 48,
+          "description": "Currently equipped outfit skin item ID."
+        },
+        "equippedFlashlightId": {
+          "type": "string",
+          "maxLength": 48,
+          "description": "Currently equipped flashlight cosmetic ID."
+        },
+        "equippedEmoteId": {
+          "type": "string",
+          "maxLength": 48,
+          "description": "Currently equipped emote item ID."
+        },
+        "equippedPowerVfxId": {
+          "type": "string",
+          "maxLength": 48,
+          "description": "Currently equipped power cosmetic VFX ID."
+        },
+        "ownedItemIds": {
+          "type": "array",
+          "description": "Bounded list of unlocked shop item IDs (max 80)."
+        },
+        "achievements": {
+          "type": "array",
+          "description": "Bounded list of unlocked achievement IDs (max 30)."
         },
         "createdAt": {
           "type": "string",
@@ -57,6 +110,53 @@
         "generatorsFixed",
         "highestLevel",
         "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ReleaseConfig": {
+      "title": "ReleaseConfig",
+      "description": "Administrator-controlled feature flags for pre-launch staging and official public release of Shop and Character Powers.",
+      "type": "object",
+      "properties": {
+        "shopEnabled": {
+          "type": "boolean",
+          "description": "Whether the in-game shop is open to public players."
+        },
+        "characterPowersEnabled": {
+          "type": "boolean",
+          "description": "Whether character powers are active for public players."
+        },
+        "publicLaunched": {
+          "type": "boolean",
+          "description": "Master official launch release indicator."
+        },
+        "disabledItemIds": {
+          "type": "array",
+          "description": "Bounded list of temporarily disabled catalog item IDs (max 80)."
+        },
+        "announcement": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Optional release notice displayed to players."
+        },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Admin UID who last updated feature flags."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "shopEnabled",
+        "characterPowersEnabled",
+        "publicLaunched",
+        "disabledItemIds",
+        "announcement",
+        "updatedBy",
         "updatedAt"
       ]
     },
@@ -191,7 +291,11 @@
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Private per-user survivor profile and career stats."
+      "description": "Private per-user survivor profile, currencies, owned cosmetics, achievements, and career stats."
+    },
+    "/config/{configId}": {
+      "schema": { "$ref": "#/entities/ReleaseConfig" },
+      "description": "Global admin-controlled release feature flags (releaseFlags document)."
     },
     "/leaderboard/{userId}": {
       "schema": { "$ref": "#/entities/LeaderboardEntry" },

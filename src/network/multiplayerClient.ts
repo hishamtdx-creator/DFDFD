@@ -7,12 +7,15 @@ import type {
   ServerWSMessage,
 } from '../shared/types';
 
+import type { ReleaseFeatureFlags } from '../shared/shopCatalog';
+
 export type ConnectionState = 'connected' | 'reconnecting' | 'disconnected';
 
 export interface MultiplayerCallbacks {
   onConnectionChange?: (connected: boolean, state: ConnectionState) => void;
   onLatencyUpdate?: (latencyMs: number) => void;
   onAuthResult?: (ok: boolean, message?: string) => void;
+  onFeatureFlags?: (flags: ReleaseFeatureFlags) => void;
   onWelcome?: (playerId: string) => void;
   onRoomsList?: (rooms: RoomSummary[]) => void;
   onRoomJoined?: (room: RoomSnapshot, playerId: string) => void;
@@ -116,6 +119,9 @@ export class MultiplayerClient {
               this.callbacks.onLatencyUpdate?.(rtt);
               break;
             }
+            case 'feature_flags':
+              this.callbacks.onFeatureFlags?.(msg.flags);
+              break;
             case 'rooms_list':
               this.callbacks.onRoomsList?.(msg.rooms);
               break;
@@ -251,6 +257,10 @@ export class MultiplayerClient {
     roomPassword?: string;
     soloQuickStart?: boolean;
     characterId?: string;
+    skinId?: string;
+    flashlightId?: string;
+    emoteId?: string;
+    powerVfxId?: string;
   }): void {
     this.send({ type: 'create_room', ...opts });
   }
@@ -260,17 +270,55 @@ export class MultiplayerClient {
     playerName: string,
     uid: string | null,
     characterId?: string,
-    roomPassword?: string
+    roomPassword?: string,
+    cosmetics?: { skinId?: string; flashlightId?: string; emoteId?: string; powerVfxId?: string }
   ): void {
-    this.send({ type: 'join_room', roomCode, playerName, uid, characterId, roomPassword });
+    this.send({
+      type: 'join_room',
+      roomCode,
+      playerName,
+      uid,
+      characterId,
+      roomPassword,
+      ...cosmetics,
+    });
+  }
+
+  public quickMatch(opts: {
+    playerName: string;
+    characterId?: string;
+    skinId?: string;
+    flashlightId?: string;
+    emoteId?: string;
+    powerVfxId?: string;
+    levelId?: number;
+  }): void {
+    this.send({ type: 'quick_match', ...opts });
   }
 
   public selectCharacter(characterId: string): void {
     this.send({ type: 'select_character', characterId });
   }
 
-  public activatePower(): void {
-    this.send({ type: 'activate_power' });
+  public updateCosmetics(cosmetics: {
+    skinId?: string;
+    flashlightId?: string;
+    emoteId?: string;
+    powerVfxId?: string;
+  }): void {
+    this.send({ type: 'update_cosmetics', ...cosmetics });
+  }
+
+  public activatePower(adminPreview = false): void {
+    this.send({ type: 'activate_power', adminPreview });
+  }
+
+  public triggerEmote(emoteId?: string): void {
+    this.send({ type: 'trigger_emote', emoteId });
+  }
+
+  public adminSetFlags(flags: Omit<ReleaseFeatureFlags, 'updatedAtMs'>): void {
+    this.send({ type: 'admin_set_flags', ...flags });
   }
 
   public leaveRoom(): void {

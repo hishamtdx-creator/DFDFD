@@ -14,10 +14,13 @@ import {
   UserX,
   Wifi,
   WifiOff,
+  Shuffle,
+  UserPlus,
 } from 'lucide-react';
 import type { ConnectionState } from '../network/multiplayerClient';
 import { CHARACTERS, getCharacterConfig } from '../shared/characters';
 import { getLevelConfig, LEVELS, STAGES } from '../shared/levels';
+import { isCharacterUnlocked } from '../shared/shopCatalog';
 import type { RoomSnapshot, RoomSummary } from '../shared/types';
 
 interface LobbyModalProps {
@@ -26,6 +29,7 @@ interface LobbyModalProps {
   playerName: string;
   onChangePlayerName: (name: string) => void;
   selectedCharacterId: string;
+  ownedItemIds: string[];
   onSelectCharacter: (characterId: string) => void;
   playerId: string | null;
   connectionState: ConnectionState;
@@ -35,6 +39,8 @@ interface LobbyModalProps {
   initialJoinCode?: string;
   errorMessage: string | null;
   onRefreshRooms: () => void;
+  onQuickMatch: () => void;
+  onCreateFriendsLobby: () => void;
   onCreateRoom: (opts: {
     levelId: number;
     maxPlayers: number;
@@ -57,6 +63,7 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
   playerName,
   onChangePlayerName,
   selectedCharacterId,
+  ownedItemIds,
   onSelectCharacter,
   playerId,
   connectionState,
@@ -66,6 +73,8 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
   initialJoinCode,
   errorMessage,
   onRefreshRooms,
+  onQuickMatch,
+  onCreateFriendsLobby,
   onCreateRoom,
   onJoinRoom,
   onLeaveRoom,
@@ -345,24 +354,31 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
               </div>
               <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                 {CHARACTERS.map((c) => {
+                  const unlocked = isCharacterUnlocked(c.id, ownedItemIds);
                   const active = (localPlayer?.characterId ?? selectedCharacterId) === c.id;
                   return (
                     <button
                       key={c.id}
                       type="button"
+                      disabled={!unlocked}
                       onClick={() => onSelectCharacter(c.id)}
-                      className={`text-left px-2.5 py-2 border transition-colors cursor-pointer ${
+                      className={`text-left px-2.5 py-2 border transition-colors ${
                         active
-                          ? 'bg-[#1c2333] border-[#d4a559] text-[#fff8eb]'
-                          : 'bg-[#090c12] border-[#252d3d] hover:border-[#44516b] text-[#b9c2d3]'
+                          ? 'bg-[#1c2333] border-[#d4a559] text-[#fff8eb] cursor-pointer'
+                          : unlocked
+                            ? 'bg-[#090c12] border-[#252d3d] hover:border-[#44516b] text-[#b9c2d3] cursor-pointer'
+                            : 'bg-[#080a0f] border-[#1f2430] text-[#667085] opacity-65 cursor-not-allowed'
                       }`}
                     >
-                      <div className="flex items-center gap-1.5">
-                        <span className="w-2.5 h-2.5 shrink-0" style={{ backgroundColor: c.color }} />
-                        <span className="text-xs font-semibold truncate">{c.name.split(' ')[0]}</span>
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="flex items-center gap-1.5 truncate">
+                          <span className="w-2.5 h-2.5 shrink-0" style={{ backgroundColor: c.color }} />
+                          <span className="text-xs font-semibold truncate">{c.name.split(' ')[0]}</span>
+                        </span>
+                        {!unlocked && <Lock className="w-3 h-3 shrink-0 text-[#8f99ad]" />}
                       </div>
                       <div className="text-[10px] font-mono-hud text-[#8f99ad] truncate mt-0.5">
-                        {c.role}
+                        {c.archetype}
                       </div>
                       <div className="text-[9px] font-mono-hud text-[#f0c259] truncate mt-0.5">
                         {c.powerName}
@@ -496,13 +512,48 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
             </div>
           </div>
         ) : (
-          /* Room Creation & Public Browser View */
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {/* Left: Create Room */}
-            <div className="bg-[#121620] border border-[#2a3242] p-5 space-y-4">
-              <h3 className="font-display text-lg font-bold text-[#f2ede4] tracking-wide">
-                Create Online Room
-              </h3>
+          /* Quick Match + Friends Lobby + Room Creation & Public Browser View */
+          <div className="space-y-5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={onQuickMatch}
+                className="flex items-center justify-between gap-3 px-4 py-3.5 bg-[#12261e] hover:bg-[#193529] border border-[#2f855a] text-left cursor-pointer transition-colors"
+              >
+                <div>
+                  <div className="text-xs font-mono-hud uppercase tracking-widest text-[#6ee7b7] font-bold">
+                    Public Matchmaking
+                  </div>
+                  <div className="text-xs text-[#b5d6c5] mt-0.5">
+                    Auto-join an open public room or start a new 8-player lobby
+                  </div>
+                </div>
+                <Shuffle className="w-5 h-5 text-[#4ade80] shrink-0" />
+              </button>
+
+              <button
+                type="button"
+                onClick={onCreateFriendsLobby}
+                className="flex items-center justify-between gap-3 px-4 py-3.5 bg-[#241b0e] hover:bg-[#312512] border border-[#a87e34] text-left cursor-pointer transition-colors"
+              >
+                <div>
+                  <div className="text-xs font-mono-hud uppercase tracking-widest text-[#f5d08a] font-bold">
+                    Friends Lobby (Private)
+                  </div>
+                  <div className="text-xs text-[#d1c09c] mt-0.5">
+                    Create a private invite-only squad room with instant share link
+                  </div>
+                </div>
+                <UserPlus className="w-5 h-5 text-[#f0c259] shrink-0" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              {/* Left: Create Room */}
+              <div className="bg-[#121620] border border-[#2a3242] p-5 space-y-4">
+                <h3 className="font-display text-lg font-bold text-[#f2ede4] tracking-wide">
+                  Create Online Room
+                </h3>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
@@ -786,6 +837,7 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                   </div>
                 )}
               </div>
+            </div>
             </div>
           </div>
         )}

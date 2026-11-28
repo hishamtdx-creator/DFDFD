@@ -167,6 +167,12 @@ export interface PlayerState {
   uid: string | null;
   name: string;
   characterId: string;
+  skinId: string;
+  flashlightId: string;
+  emoteId: string;
+  powerVfxId: string;
+  activeEmote: string | null;
+  emoteTimer: number;
   color: string;
   x: number;
   y: number;
@@ -271,6 +277,7 @@ export interface GameEventMessage {
     | 'gun_fired'
     | 'monster_stunned'
     | 'power_activated'
+    | 'emote_used'
     | 'exit_unlocked'
     | 'secret_opened'
     | 'player_hit'
@@ -286,6 +293,8 @@ export interface GameEventMessage {
   actorName?: string;
   targetId?: string;
   gunType?: GunType;
+  powerVfxId?: string;
+  emoteId?: string;
   hitMonster?: boolean;
   x?: number;
   z?: number;
@@ -301,6 +310,10 @@ export type ClientWSMessage =
       type: 'create_room';
       playerName: string;
       characterId?: string;
+      skinId?: string;
+      flashlightId?: string;
+      emoteId?: string;
+      powerVfxId?: string;
       uid: string | null;
       levelId: number;
       maxPlayers: number;
@@ -314,8 +327,22 @@ export type ClientWSMessage =
       roomCode: string;
       playerName: string;
       characterId?: string;
+      skinId?: string;
+      flashlightId?: string;
+      emoteId?: string;
+      powerVfxId?: string;
       uid: string | null;
       roomPassword?: string;
+    }
+  | {
+      type: 'quick_match';
+      playerName: string;
+      characterId?: string;
+      skinId?: string;
+      flashlightId?: string;
+      emoteId?: string;
+      powerVfxId?: string;
+      levelId?: number;
     }
   | {
       type: 'reconnect_room';
@@ -326,12 +353,28 @@ export type ClientWSMessage =
   | { type: 'leave_room' }
   | { type: 'toggle_ready' }
   | { type: 'select_character'; characterId: string }
+  | {
+      type: 'update_cosmetics';
+      skinId?: string;
+      flashlightId?: string;
+      emoteId?: string;
+      powerVfxId?: string;
+    }
   | { type: 'set_level'; levelId: number }
   | { type: 'update_room_settings'; isPrivate?: boolean; roomName?: string }
   | { type: 'kick_player'; targetPlayerId: string }
   | { type: 'start_match' }
   | { type: 'restart_match'; levelId?: number }
-  | { type: 'activate_power' }
+  | { type: 'activate_power'; adminPreview?: boolean }
+  | { type: 'trigger_emote'; emoteId?: string }
+  | {
+      type: 'admin_set_flags';
+      shopEnabled: boolean;
+      characterPowersEnabled: boolean;
+      publicLaunched: boolean;
+      disabledItemIds: string[];
+      announcement: string;
+    }
   | { type: 'fire_gun'; yaw: number; pitch: number }
   | {
       type: 'player_update';
@@ -360,6 +403,17 @@ export type ServerWSMessage =
   | { type: 'auth_ok'; uid: string; email: string | null; emailVerified: boolean }
   | { type: 'auth_error'; message: string }
   | { type: 'pong'; ts: number }
+  | {
+      type: 'feature_flags';
+      flags: {
+        shopEnabled: boolean;
+        characterPowersEnabled: boolean;
+        publicLaunched: boolean;
+        disabledItemIds: string[];
+        announcement: string;
+        updatedAtMs: number;
+      };
+    }
   | { type: 'rooms_list'; rooms: RoomSummary[] }
   | { type: 'room_joined'; room: RoomSnapshot; playerId: string; reconnectToken?: string }
   | { type: 'room_state'; room: RoomSnapshot }

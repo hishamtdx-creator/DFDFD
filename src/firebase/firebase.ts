@@ -24,6 +24,7 @@ import {
   getDocs,
   getFirestore,
   limit,
+  onSnapshot,
   orderBy,
   query,
   runTransaction,
@@ -33,6 +34,16 @@ import {
   where,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
+import {
+  ADMIN_OWNER_EMAIL,
+  calculateMatchRewards,
+  computeLevelFromXp,
+  DEFAULT_OWNED_ITEMS,
+  DEFAULT_RELEASE_FLAGS,
+  evaluateNewAchievements,
+  validatePurchase,
+  type ReleaseFeatureFlags,
+} from '../shared/shopCatalog';
 import type { MatchOutcome } from '../shared/types';
 
 const app = initializeApp(firebaseConfig);
@@ -108,9 +119,21 @@ export interface SurvivorProfile {
   displayName: string;
   gamesPlayed: number;
   escapes: number;
+  losses: number;
   keysFound: number;
   generatorsFixed: number;
   highestLevel: number;
+  level: number;
+  xp: number;
+  coins: number;
+  gems: number;
+  selectedCharacterId: string;
+  equippedSkinId: string;
+  equippedFlashlightId: string;
+  equippedEmoteId: string;
+  equippedPowerVfxId: string;
+  ownedItemIds: string[];
+  achievements: string[];
 }
 
 export interface LeaderboardRow {
@@ -130,6 +153,43 @@ export interface MatchHistoryRow {
   generatorsActivated: number;
   durationSec: number;
   playersCount: number;
+}
+
+export interface MatchRewardSummary {
+  profile: SurvivorProfile;
+  coinsEarned: number;
+  gemsEarned: number;
+  xpEarned: number;
+  newAchievements: string[];
+}
+
+export function isAdminUser(user: User | null): boolean {
+  if (!user || !user.email) return false;
+  return Boolean(user.emailVerified && user.email.toLowerCase() === ADMIN_OWNER_EMAIL.toLowerCase());
+}
+
+export function createDefaultProfile(uid: string, displayName: string): SurvivorProfile {
+  return {
+    uid,
+    displayName,
+    gamesPlayed: 0,
+    escapes: 0,
+    losses: 0,
+    keysFound: 0,
+    generatorsFixed: 0,
+    highestLevel: 1,
+    level: 1,
+    xp: 0,
+    coins: 150,
+    gems: 10,
+    selectedCharacterId: 'elena',
+    equippedSkinId: 'skin_classic',
+    equippedFlashlightId: 'flash_halogen',
+    equippedEmoteId: 'emote_wave',
+    equippedPowerVfxId: 'vfx_standard',
+    ownedItemIds: [...DEFAULT_OWNED_ITEMS],
+    achievements: [],
+  };
 }
 
 export function sanitizeCallsign(input: string): string {
@@ -218,7 +278,6 @@ export async function signUpWithEmail(params: {
   const cred = await createUserWithEmailAndPassword(auth, params.email.trim(), params.password);
   const cleanUsername = sanitizeCallsign(params.username);
   await updateProfile(cred.user, { displayName: cleanUsername });
-  // Send verification link so the user can verify their email for global leaderboard & username claim
   try {
     await sendEmailVerification(cred.user);
   } catch {
@@ -261,9 +320,6 @@ export function subscribeAuth(cb: (user: User | null) => void): () => void {
   return onAuthStateChanged(auth, cb);
 }
 
-/**
- * Checks if a normalized username is available in /usernames/{usernameLower} for a signed-in user.
- */
 export async function checkUsernameAvailable(username: string, currentUid?: string): Promise<boolean> {
   if (!auth.currentUser) return true;
   const key = normalizeUsernameKey(username);
@@ -277,9 +333,6 @@ export async function checkUsernameAvailable(username: string, currentUid?: stri
   }
 }
 
-/**
- * Atomically claims a unique username in /usernames/{usernameLower} (releasing the previous claim if any).
- */
 export async function claimUniqueUsername(
   user: User,
   newUsername: string,
@@ -334,32 +387,45 @@ export async function loadOrCreateProfile(user: User): Promise<SurvivorProfile> 
     const snap = await getDoc(ref);
     if (snap.exists()) {
       const d = snap.data();
+      const gamesPlayed = Number(d.gamesPlayed) || 0;
+      const escapes = Number(d.escapes) || 0;
+      const xp = Number(d.xp) || 0;
+      const computedLevel = computeLevelFromXp(xp).level;
+      const ownedRaw = Array.isArray(d.ownedItemIds)
+        ? d.ownedItemIds.filter((x): x is string => typeof x === 'string')
+        : [];
+      const mergedOwned = Array.from(new Set([...DEFAULT_OWNED_ITEMS, ...ownedRaw])).slice(0, 80);
+      const achievements = Array.isArray(d.achievements)
+        ? d.achievements.filter((x): x is string => typeof x === 'string').slice(0, 30)
+        : [];
+
       return {
         uid: user.uid,
         displayName: sanitizeCallsign(String(d.displayName || fallbackName)),
-        gamesPlayed: Number(d.gamesPlayed) || 0,
-        escapes: Number(d.escapes) || 0,
+        gamesPlayed,
+        escapes,
+        losses: typeof d.losses === 'number' ? d.losses : Math.max(0, gamesPlayed - escapes),
         keysFound: Number(d.keysFound) || 0,
         generatorsFixed: Number(d.generatorsFixed) || 0,
         highestLevel: Math.max(1, Math.min(50, Number(d.highestLevel) || 1)),
+        level: Math.max(1, Number(d.level) || computedLevel),
+        xp,
+        coins: typeof d.coins === 'number' ? d.coins : 150,
+        gems: typeof d.gems === 'number' ? d.gems : 10,
+        selectedCharacterId: String(d.selectedCharacterId || 'elena'),
+        equippedSkinId: String(d.equippedSkinId || 'skin_classic'),
+        equippedFlashlightId: String(d.equippedFlashlightId || 'flash_halogen'),
+        equippedEmoteId: String(d.equippedEmoteId || 'emote_wave'),
+        equippedPowerVfxId: String(d.equippedPowerVfxId || 'vfx_standard'),
+        ownedItemIds: mergedOwned,
+        achievements,
       };
     }
 
-    // New Email/Password users haven't clicked their verification email yet;
-    // return an in-memory profile without triggering a Firestore permission-denied crash.
     if (!user.emailVerified) {
-      return {
-        uid: user.uid,
-        displayName: fallbackName,
-        gamesPlayed: 0,
-        escapes: 0,
-        keysFound: 0,
-        generatorsFixed: 0,
-        highestLevel: 1,
-      };
+      return createDefaultProfile(user.uid, fallbackName);
     }
 
-    // Reserve unique username if available (append short UID suffix if already taken)
     let chosenName = fallbackName;
     try {
       await claimUniqueUsername(user, chosenName);
@@ -374,38 +440,34 @@ export async function loadOrCreateProfile(user: User): Promise<SurvivorProfile> 
       }
     }
 
-    const payload = {
-      uid: user.uid,
-      displayName: chosenName,
-      gamesPlayed: 0,
-      escapes: 0,
-      keysFound: 0,
-      generatorsFixed: 0,
-      highestLevel: 1,
+    const created = createDefaultProfile(user.uid, chosenName);
+    await setDoc(ref, {
+      uid: created.uid,
+      displayName: created.displayName,
+      gamesPlayed: created.gamesPlayed,
+      escapes: created.escapes,
+      losses: created.losses,
+      keysFound: created.keysFound,
+      generatorsFixed: created.generatorsFixed,
+      highestLevel: created.highestLevel,
+      level: created.level,
+      xp: created.xp,
+      coins: created.coins,
+      gems: created.gems,
+      selectedCharacterId: created.selectedCharacterId,
+      equippedSkinId: created.equippedSkinId,
+      equippedFlashlightId: created.equippedFlashlightId,
+      equippedEmoteId: created.equippedEmoteId,
+      equippedPowerVfxId: created.equippedPowerVfxId,
+      ownedItemIds: created.ownedItemIds,
+      achievements: created.achievements,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    };
-    await setDoc(ref, payload);
-    return {
-      uid: user.uid,
-      displayName: chosenName,
-      gamesPlayed: 0,
-      escapes: 0,
-      keysFound: 0,
-      generatorsFixed: 0,
-      highestLevel: 1,
-    };
+    });
+    return created;
   } catch (error) {
     if (!user.emailVerified) {
-      return {
-        uid: user.uid,
-        displayName: fallbackName,
-        gamesPlayed: 0,
-        escapes: 0,
-        keysFound: 0,
-        generatorsFixed: 0,
-        highestLevel: 1,
-      };
+      return createDefaultProfile(user.uid, fallbackName);
     }
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -437,7 +499,6 @@ export async function updateSurvivorCallsign(
     // Non-fatal
   }
 
-  // Also sync leaderboard entry if it exists
   const lbRef = doc(db, 'leaderboard', user.uid);
   try {
     const lbSnap = await getDoc(lbRef);
@@ -448,9 +509,115 @@ export async function updateSurvivorCallsign(
       });
     }
   } catch {
-    // Non-fatal if leaderboard doc doesn't exist yet
+    // Non-fatal
   }
   return safeName;
+}
+
+export async function saveEquippedLoadout(
+  user: User | null,
+  profile: SurvivorProfile,
+  loadout: {
+    selectedCharacterId?: string;
+    equippedSkinId?: string;
+    equippedFlashlightId?: string;
+    equippedEmoteId?: string;
+    equippedPowerVfxId?: string;
+  }
+): Promise<SurvivorProfile> {
+  const nextProfile: SurvivorProfile = {
+    ...profile,
+    selectedCharacterId: loadout.selectedCharacterId ?? profile.selectedCharacterId,
+    equippedSkinId: loadout.equippedSkinId ?? profile.equippedSkinId,
+    equippedFlashlightId: loadout.equippedFlashlightId ?? profile.equippedFlashlightId,
+    equippedEmoteId: loadout.equippedEmoteId ?? profile.equippedEmoteId,
+    equippedPowerVfxId: loadout.equippedPowerVfxId ?? profile.equippedPowerVfxId,
+  };
+
+  if (!user || !user.emailVerified) return nextProfile;
+  const userPath = `users/${user.uid}`;
+  try {
+    await updateDoc(doc(db, 'users', user.uid), {
+      selectedCharacterId: nextProfile.selectedCharacterId,
+      equippedSkinId: nextProfile.equippedSkinId,
+      equippedFlashlightId: nextProfile.equippedFlashlightId,
+      equippedEmoteId: nextProfile.equippedEmoteId,
+      equippedPowerVfxId: nextProfile.equippedPowerVfxId,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, userPath);
+  }
+  return nextProfile;
+}
+
+export async function purchaseShopItem(
+  user: User,
+  profile: SurvivorProfile,
+  itemId: string,
+  disabledItemIds: string[] = []
+): Promise<{ ok: true; profile: SurvivorProfile } | { ok: false; reason: string }> {
+  const check = validatePurchase({
+    itemId,
+    coins: profile.coins,
+    gems: profile.gems,
+    ownedItemIds: profile.ownedItemIds,
+    disabledItemIds,
+  });
+  if (!check.ok) {
+    return { ok: false, reason: check.reason };
+  }
+
+  const nextProfile: SurvivorProfile = {
+    ...profile,
+    coins: check.nextCoins,
+    gems: check.nextGems,
+    ownedItemIds: check.nextOwned.slice(0, 80),
+  };
+
+  if (user.emailVerified) {
+    const userPath = `users/${user.uid}`;
+    try {
+      await updateDoc(doc(db, 'users', user.uid), {
+        coins: nextProfile.coins,
+        gems: nextProfile.gems,
+        ownedItemIds: nextProfile.ownedItemIds,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, userPath);
+    }
+  }
+
+  return { ok: true, profile: nextProfile };
+}
+
+export async function adminGrantTestCurrency(
+  user: User,
+  profile: SurvivorProfile,
+  deltaCoins: number,
+  deltaGems: number
+): Promise<SurvivorProfile> {
+  if (!isAdminUser(user)) {
+    throw new Error('Administrator privileges required.');
+  }
+  const nextProfile: SurvivorProfile = {
+    ...profile,
+    coins: Math.max(0, Math.min(5000000, profile.coins + Math.round(deltaCoins))),
+    gems: Math.max(0, Math.min(500000, profile.gems + Math.round(deltaGems))),
+  };
+  const userPath = `users/${user.uid}`;
+  try {
+    await updateDoc(doc(db, 'users', user.uid), {
+      coins: nextProfile.coins,
+      gems: nextProfile.gems,
+      ownedItemIds: nextProfile.ownedItemIds,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, userPath);
+  }
+  return nextProfile;
 }
 
 export async function recordMatchResult(
@@ -464,7 +631,7 @@ export async function recordMatchResult(
     durationSec: number;
     playersCount: number;
   }
-): Promise<SurvivorProfile> {
+): Promise<MatchRewardSummary> {
   const clampedLevel = Math.max(1, Math.min(50, Math.round(params.level)));
   const clampedKeys = Math.max(0, Math.min(5, Math.round(params.keysCollected)));
   const clampedGens = Math.max(0, Math.min(3, Math.round(params.generatorsActivated)));
@@ -476,17 +643,59 @@ export async function recordMatchResult(
     ? Math.min(50, Math.max(profile.highestLevel, clampedLevel + 1))
     : Math.max(profile.highestLevel, clampedLevel);
 
+  const nextGamesPlayed = Math.min(100000, profile.gamesPlayed + 1);
+  const nextEscapes = Math.min(100000, profile.escapes + (escaped ? 1 : 0));
+  const nextLosses = Math.min(100000, profile.losses + (escaped ? 0 : 1));
+  const nextKeysFound = Math.min(500000, profile.keysFound + clampedKeys);
+  const nextGeneratorsFixed = Math.min(300000, profile.generatorsFixed + clampedGens);
+
+  const rewards = calculateMatchRewards({
+    outcome: params.outcome,
+    keysCollected: clampedKeys,
+    generatorsActivated: clampedGens,
+    levelId: clampedLevel,
+  });
+
+  const ach = evaluateNewAchievements({
+    gamesPlayed: nextGamesPlayed,
+    escapes: nextEscapes,
+    keysFound: nextKeysFound,
+    generatorsFixed: nextGeneratorsFixed,
+    highestLevel: nextHighestLevel,
+    existingAchievements: profile.achievements,
+  });
+
+  const nextXp = Math.min(10000000, profile.xp + rewards.xpEarned);
+  const prevLevel = profile.level;
+  const nextLevel = computeLevelFromXp(nextXp).level;
+  const levelUpGems = nextLevel > prevLevel ? (nextLevel - prevLevel) * 5 : 0;
+
+  const totalCoinsEarned = Math.min(600, rewards.coinsEarned + ach.bonusCoins);
+  const totalGemsEarned = Math.min(60, ach.bonusGems + levelUpGems);
+
   const nextProfile: SurvivorProfile = {
     ...profile,
-    gamesPlayed: Math.min(100000, profile.gamesPlayed + 1),
-    escapes: Math.min(100000, profile.escapes + (escaped ? 1 : 0)),
-    keysFound: Math.min(500000, profile.keysFound + clampedKeys),
-    generatorsFixed: Math.min(300000, profile.generatorsFixed + clampedGens),
+    gamesPlayed: nextGamesPlayed,
+    escapes: nextEscapes,
+    losses: nextLosses,
+    keysFound: nextKeysFound,
+    generatorsFixed: nextGeneratorsFixed,
     highestLevel: nextHighestLevel,
+    level: nextLevel,
+    xp: nextXp,
+    coins: Math.min(5000000, profile.coins + totalCoinsEarned),
+    gems: Math.min(500000, profile.gems + totalGemsEarned),
+    achievements: Array.from(new Set([...profile.achievements, ...ach.unlockedIds])).slice(0, 30),
   };
 
   if (!user.emailVerified) {
-    return nextProfile;
+    return {
+      profile: nextProfile,
+      coinsEarned: totalCoinsEarned,
+      gemsEarned: totalGemsEarned,
+      xpEarned: rewards.xpEarned,
+      newAchievements: ach.unlockedIds,
+    };
   }
 
   const userPath = `users/${user.uid}`;
@@ -494,9 +703,15 @@ export async function recordMatchResult(
     await updateDoc(doc(db, 'users', user.uid), {
       gamesPlayed: nextProfile.gamesPlayed,
       escapes: nextProfile.escapes,
+      losses: nextProfile.losses,
       keysFound: nextProfile.keysFound,
       generatorsFixed: nextProfile.generatorsFixed,
       highestLevel: nextProfile.highestLevel,
+      level: nextProfile.level,
+      xp: nextProfile.xp,
+      coins: nextProfile.coins,
+      gems: nextProfile.gems,
+      achievements: nextProfile.achievements,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -520,7 +735,6 @@ export async function recordMatchResult(
     handleFirestoreError(error, OperationType.CREATE, matchPath);
   }
 
-  // Update public non-PII leaderboard
   const lbPath = `leaderboard/${user.uid}`;
   const lbRef = doc(db, 'leaderboard', user.uid);
   try {
@@ -550,7 +764,66 @@ export async function recordMatchResult(
     handleFirestoreError(error, OperationType.WRITE, lbPath);
   }
 
-  return nextProfile;
+  return {
+    profile: nextProfile,
+    coinsEarned: totalCoinsEarned,
+    gemsEarned: totalGemsEarned,
+    xpEarned: rewards.xpEarned,
+    newAchievements: ach.unlockedIds,
+  };
+}
+
+export function subscribeReleaseFlags(cb: (flags: ReleaseFeatureFlags) => void): () => void {
+  const ref = doc(db, 'config', 'releaseFlags');
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (!snap.exists()) {
+        cb({ ...DEFAULT_RELEASE_FLAGS });
+        return;
+      }
+      const d = snap.data();
+      cb({
+        shopEnabled: Boolean(d.shopEnabled),
+        characterPowersEnabled: Boolean(d.characterPowersEnabled),
+        publicLaunched: Boolean(d.publicLaunched),
+        disabledItemIds: Array.isArray(d.disabledItemIds)
+          ? d.disabledItemIds.filter((x): x is string => typeof x === 'string').slice(0, 80)
+          : [],
+        announcement:
+          typeof d.announcement === 'string'
+            ? d.announcement.slice(0, 200)
+            : DEFAULT_RELEASE_FLAGS.announcement,
+        updatedAtMs: Date.now(),
+      });
+    },
+    () => {
+      cb({ ...DEFAULT_RELEASE_FLAGS });
+    }
+  );
+}
+
+export async function saveReleaseFlags(
+  user: User,
+  flags: Omit<ReleaseFeatureFlags, 'updatedAtMs'>
+): Promise<void> {
+  if (!isAdminUser(user)) {
+    throw new Error('Only the verified game administrator can update release feature flags.');
+  }
+  const path = 'config/releaseFlags';
+  try {
+    await setDoc(doc(db, 'config', 'releaseFlags'), {
+      shopEnabled: Boolean(flags.shopEnabled),
+      characterPowersEnabled: Boolean(flags.characterPowersEnabled),
+      publicLaunched: Boolean(flags.publicLaunched),
+      disabledItemIds: flags.disabledItemIds.slice(0, 80),
+      announcement: flags.announcement.trim().slice(0, 200),
+      updatedBy: user.uid,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
 }
 
 export async function fetchLeaderboard(): Promise<LeaderboardRow[]> {

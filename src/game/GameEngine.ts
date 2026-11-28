@@ -14,6 +14,7 @@ import {
   PLAYER_WALK_SPEED,
 } from '../shared/gameRules';
 import { getLevelConfig } from '../shared/levels';
+import { getShopItemById } from '../shared/shopCatalog';
 import type {
   GameEventMessage,
   LevelConfig,
@@ -87,6 +88,8 @@ export interface HudSnapshot {
   playerZ: number;
   playerYaw: number;
   damageFlash: number;
+  scoutPulseActive: boolean;
+  activeEmote: string | null;
 }
 
 export interface EngineCallbacks {
@@ -111,6 +114,7 @@ export interface EngineCallbacks {
     holdDt?: number
   ) => void;
   onActivatePower: () => void;
+  onTriggerEmote: () => void;
   onFireGun: (yaw: number, pitch: number) => void;
   onTogglePause: () => void;
   onToggleMute: () => void;
@@ -942,10 +946,12 @@ export class GameEngine {
       mesh.visible = !g.collected;
     }
 
-    // Sync local player authoritative respawn/health/stamina/hiding/gun
+    // Sync local player authoritative respawn/health/stamina/hiding/gun/flashlight cosmetic
     const localPlayer = room.players.find((p) => p.id === localPlayerId);
     if (localPlayer) {
       this.syncEquippedGunMesh(localPlayer.gunType ?? 'pistol');
+      const flashItem = getShopItemById(localPlayer.flashlightId);
+      this.flashlight.color.setHex(flashItem?.flashlightBeamHex ?? 0xfff0d4);
       this.maxStamina = localPlayer.maxStamina || 100;
       if ((prevPhase !== 'playing' && room.phase === 'playing') || prevLevel !== room.levelId) {
         this.px = localPlayer.x;
@@ -988,12 +994,13 @@ export class GameEngine {
       }
     }
 
-    // Sync remote survivor 3D rigs (rebuild if character/color changed in lobby)
+    // Sync remote survivor 3D rigs (rebuild if character/skin/flashlight/power VFX changed)
     const activeRemoteIds = new Set<string>();
     for (const p of room.players) {
       if (p.id === localPlayerId && p.alive && !p.escaped) continue;
       activeRemoteIds.add(p.id);
-      const sig = `${p.name}|${p.color}`;
+      const charCfg = getCharacterConfig(p.characterId);
+      const sig = `${p.name}|${p.color}|${p.characterId}|${p.skinId ?? ''}|${p.flashlightId ?? ''}|${p.powerVfxId ?? ''}`;
       let rig = this.remoteRigs.get(p.id);
       if (rig && this.remoteMeta.get(p.id) !== sig) {
         this.levelGroup.remove(rig.root);
@@ -1001,7 +1008,12 @@ export class GameEngine {
         rig = undefined;
       }
       if (!rig) {
-        rig = createSurvivorModel(p.name, p.color, this.textures);
+        rig = createSurvivorModel(p.name, p.color, this.textures, {
+          modelStyle: charCfg.modelStyle,
+          skinId: p.skinId,
+          flashlightId: p.flashlightId,
+          powerVfxId: p.powerVfxId,
+        });
         rig.root.position.set(p.x, p.y, p.z);
         this.levelGroup.add(rig.root);
         this.remoteRigs.set(p.id, rig);
@@ -1045,13 +1057,29 @@ export class GameEngine {
         this.audio.playMonsterStunned();
         if (ev.x !== undefined && ev.z !== undefined) this.spawnParticles(ev.x, 1.5, ev.z, 26);
         break;
-      case 'power_activated':
+      case 'power_activated': {
         this.audio.playPowerActivate();
+        const vfxItem = getShopItemById(ev.powerVfxId);
+        const burstMat = this.burstMesh.material as THREE.MeshBasicMaterial;
+        if (burstMat && vfxItem?.powerVfxHex) {
+          burstMat.color.setHex(vfxItem.powerVfxHex);
+        }
         if (ev.actorId !== this.localPlayerId && ev.x !== undefined && ev.z !== undefined) {
-          this.spawnParticles(ev.x, 1.15, ev.z, 20);
+          this.spawnParticles(ev.x, 1.15, ev.z, 24);
         }
         if (ev.actorId === this.localPlayerId) {
           this.cameraTrauma = Math.min(1, this.cameraTrauma + 0.16);
+          // Visible particle burst slightly ahead of local player camera
+          const fx = this.px - Math.sin(this.yaw) * 1.3;
+          const fz = this.pz - Math.cos(this.yaw) * 1.3;
+          this.spawnParticles(fx, 1.25, fz, 20);
+        }
+        break;
+      }
+      case 'emote_used':
+        this.audio.playFlashlightClick();
+        if (ev.x !== undefined && ev.z !== undefined && ev.actorId !== this.localPlayerId) {
+          this.spawnParticles(ev.x, 1.55, ev.z, 8);
         }
         break;
       case 'generator_activated':
@@ -1167,6 +1195,14 @@ export class GameEngine {
     if (local.powerCooldownTimer > 0) return;
     this.audio.unlock();
     this.callbacks.onActivatePower();
+  }
+
+  public triggerEmote(): void {
+    if (this.mode !== 'playing') return;
+    const local = this.getLocalPlayer();
+    if (!local || !local.alive || local.escaped || local.hidingLockerId) return;
+    this.audio.unlock();
+    this.callbacks.onTriggerEmote();
   }
 
   public triggerFireGun(): void {
@@ -1368,6 +1404,8 @@ export class GameEngine {
         this.toggleFlashlight();
       } else if (e.code === 'KeyR') {
         this.triggerPower();
+      } else if (e.code === 'KeyB') {
+        this.triggerEmote();
       } else if (e.code === 'KeyG') {
         this.triggerFireGun();
       } else if (e.code === 'KeyC' || e.code === 'ControlLeft') {
@@ -1683,7 +1721,11 @@ export class GameEngine {
         rig.root.position.z = THREE.MathUtils.damp(rig.root.position.z, p.z, 14, dt);
         // Survivor faces forward (+Z in model local space; yaw 0 faces -Z so offset by PI)
         rig.root.rotation.y = p.yaw + Math.PI;
-        animateSurvivorRig(rig, dt, p.animState, p.flashlightOn);
+        animateSurvivorRig(rig, dt, p.animState, p.flashlightOn, {
+          elapsed: this.elapsed,
+          powerActive: p.powerActiveTimer > 0,
+          activeEmote: p.activeEmote ?? null,
+        });
       }
     }
 
@@ -2021,6 +2063,8 @@ export class GameEngine {
       playerZ: this.pz,
       playerYaw: this.yaw,
       damageFlash: this.damageFlash,
+      scoutPulseActive: char.powerKind === 'scout_pulse' && (local?.powerActiveTimer ?? 0) > 0,
+      activeEmote: local?.activeEmote ?? null,
     });
   }
 
