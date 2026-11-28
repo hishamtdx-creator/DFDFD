@@ -48,16 +48,16 @@ import type { GameEventMessage, RoomSnapshot, RoomSummary } from './shared/types
 type ScreenState = 'title' | 'playing' | 'paused' | 'victory' | 'gameover';
 
 const INITIAL_HUD: HudSnapshot = {
-  health: 100,
-  maxHealth: 100,
-  stamina: 165,
-  maxStamina: 165,
+  health: 85,
+  maxHealth: 85,
+  stamina: 155,
+  maxStamina: 155,
   battery: 100,
   characterId: 'elena',
   powerActiveTimer: 0,
   powerCooldownTimer: 0,
-  powerDurationSec: 5.5,
-  powerCooldownSec: 20,
+  powerDurationSec: 5.0,
+  powerCooldownSec: 22,
   gunType: 'pistol',
   ammo: 7,
   maxAmmo: 7,
@@ -77,6 +77,10 @@ const INITIAL_HUD: HudSnapshot = {
   playerZ: 0,
   playerYaw: 0,
   damageFlash: 0,
+  powerFlash: 0,
+  powerFlashColor: '#f59e0b',
+  weaknessDebuffTimer: 0,
+  weaknessActiveReason: null,
   scoutPulseActive: false,
   activeEmote: null,
 };

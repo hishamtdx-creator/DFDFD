@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { CORE_CHARACTER_IDS, getCharacterConfig } from '../shared/characters';
 import {
   createPlayerState,
   createRoomState,
+  handleActivatePower,
   MAX_ROOM_PLAYERS,
+  resetRoomForMatch,
+  stepRoomSimulation,
 } from '../shared/gameRules';
 import {
   hashRoomPassword,
@@ -179,4 +183,51 @@ test('Firebase JWT parser and claims validator reject malformed, expired, and cr
     nowSec
   );
   assert.equal(emptySub.ok, false);
+});
+
+test('6-player online room synchronizes all 6 core character powers, weaknesses, and monotonic anti-cheat cooldowns', () => {
+  const players = CORE_CHARACTER_IDS.map((charId, idx) =>
+    createPlayerState(`mp-${charId}`, `uid-${charId}`, `Player-${charId}`, idx, 1, idx === 0, charId)
+  );
+  const room = createRoomState('SYNC06', players[0], 1, 6);
+  for (let i = 1; i < players.length; i++) {
+    room.players.push(players[i]);
+  }
+  resetRoomForMatch(room, 1);
+
+  const t0 = 100_000;
+  // Every one of the 6 core characters activates their unique power cleanly in the same online room
+  for (let i = 0; i < players.length; i++) {
+    const p = players[i];
+    const cfg = getCharacterConfig(p.characterId);
+    const evs = handleActivatePower(room, p.id, t0 + i * 50);
+    assert.equal(evs.length, 1, `${p.characterId} power should activate cleanly`);
+    assert.equal(evs[0].type, 'power_activated');
+    assert.equal(evs[0].powerKind, cfg.powerKind);
+    assert.equal(p.powerActiveTimer, cfg.powerDurationSec);
+    assert.equal(p.powerCooldownTimer, cfg.powerCooldownSec);
+    assert.ok(p.powerAnimTimer > 0.5);
+
+    // Anti-cheat: immediate duplicate activation attempt is rejected even if client tampers cooldown timer
+    const dupEvs = handleActivatePower(room, p.id, t0 + i * 50 + 100);
+    assert.equal(dupEvs.length, 0, `${p.characterId} duplicate activation must be blocked`);
+
+    // Anti-cheat: wall-clock cooldown check blocks premature reactivation even if timers were zeroed
+    const prevCd = p.powerCooldownTimer;
+    const prevActive = p.powerActiveTimer;
+    p.powerCooldownTimer = 0;
+    p.powerActiveTimer = 0;
+    const spoofEvs = handleActivatePower(room, p.id, t0 + i * 50 + 5_000);
+    assert.equal(spoofEvs.length, 0, `${p.characterId} wall-clock anti-cheat must reject premature power`);
+    p.powerCooldownTimer = prevCd;
+    p.powerActiveTimer = prevActive;
+  }
+
+  // Advance simulation 6.5s so Elena enters exhaustion and Nadia cloak expires cleanly
+  for (let s = 0; s < 65; s++) {
+    stepRoomSimulation(room, 0.1, t0 + 1000 + s * 100);
+  }
+  const elena = room.players.find((p) => p.characterId === 'elena')!;
+  assert.ok(elena.weaknessDebuffTimer > 0, 'Elena should be exhausted after surge expires');
+  assert.equal(elena.powerActiveTimer, 0);
 });

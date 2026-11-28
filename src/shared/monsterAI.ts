@@ -68,17 +68,24 @@ function detectBestPlayer(
 
     const char = getCharacterConfig(p.characterId);
     const stealthVeil = p.powerActiveTimer > 0 && char.powerKind === 'silent_veil';
+    const scoutStealth = p.powerActiveTimer > 0 && char.powerKind === 'scout_pulse';
 
-    // Effective vision distance increases strongly when player's flashlight is on, decreases when crouching or veiled
+    // Effective vision distance increases strongly when player's flashlight is on or character has high visibility weakness,
+    // decreases when crouching or veiled
     const visionRange =
       level.monsterVisionRange *
+      char.visionMult *
       (p.flashlightOn ? 1.28 : 0.88) *
       (p.crouching ? 0.72 : 1.0) *
       (stealthVeil ? 0.48 : 1.0);
-    // Effective hearing distance increases strongly when sprinting, drops when crouching, silenced during silent_veil
+    // Effective hearing distance scales with character noiseMult (e.g. Heavy Frame / Clanking Toolbelt),
+    // drops when crouching, silenced during silent_veil
     const hearingRange = stealthVeil
       ? 0
-      : level.monsterHearingRange * (p.sprinting ? 1.45 : p.crouching ? 0.45 : 0.92);
+      : level.monsterHearingRange *
+        char.noiseMult *
+        (scoutStealth ? 0.82 : 1.0) *
+        (p.sprinting ? 1.45 : p.crouching ? 0.45 : 0.92);
 
     let detected = false;
     let bySight = false;
@@ -219,16 +226,41 @@ export function stepMonsterAI(
 ): GameEventMessage[] {
   const events: GameEventMessage[] = [];
 
-  // Tick player invulnerability, weapon fire cooldown, and character power timers
+  // Tick player invulnerability, weapon fire cooldown, character power timers & weakness debuffs
   for (const p of players) {
+    const pChar = getCharacterConfig(p.characterId);
     if (p.invulnTimer > 0) {
       p.invulnTimer = Math.max(0, p.invulnTimer - dt);
     }
     if (p.fireCooldownTimer > 0) {
       p.fireCooldownTimer = Math.max(0, p.fireCooldownTimer - dt);
     }
+    if (p.powerAnimTimer > 0) {
+      p.powerAnimTimer = Math.max(0, p.powerAnimTimer - dt);
+    }
+    if (p.weaknessDebuffTimer > 0) {
+      p.weaknessDebuffTimer = Math.max(0, p.weaknessDebuffTimer - dt);
+    }
     if (p.powerActiveTimer > 0) {
+      const prevActive = p.powerActiveTimer;
       p.powerActiveTimer = Math.max(0, p.powerActiveTimer - dt);
+      if (p.powerActiveTimer > 0 && pChar.forcesDarknessOnPower) {
+        p.flashlightOn = false;
+      }
+      // Transition cleanly into post-power exhaustion weakness when surge expires
+      if (prevActive > 0 && p.powerActiveTimer === 0 && pChar.postPowerDebuffSec > 0 && p.alive && !p.escaped) {
+        p.weaknessDebuffTimer = pChar.postPowerDebuffSec;
+        events.push({
+          type: 'weakness_triggered',
+          actorId: p.id,
+          actorName: p.name,
+          targetId: pChar.id,
+          x: p.x,
+          z: p.z,
+          message: `${p.name} hit ${pChar.weaknessName} (${pChar.postPowerDebuffSec.toFixed(1)}s exhaustion)!`,
+          timestamp: nowMs,
+        });
+      }
     }
     if (p.powerCooldownTimer > 0) {
       p.powerCooldownTimer = Math.max(0, p.powerCooldownTimer - dt);
@@ -293,9 +325,10 @@ export function stepMonsterAI(
           const targetChar = getCharacterConfig(target.characterId);
           const ironSkinActive =
             target.powerActiveTimer > 0 && targetChar.powerKind === 'iron_skin';
+          const baseDamage = level.monsterAttackDamage * targetChar.incomingDamageMult;
           const appliedDamage = ironSkinActive
-            ? Math.round(level.monsterAttackDamage * 0.5)
-            : level.monsterAttackDamage;
+            ? Math.round(baseDamage * 0.55)
+            : Math.round(baseDamage);
           target.health = Math.max(0, target.health - appliedDamage);
           target.invulnTimer = 1.15;
           if (target.health <= 0) {

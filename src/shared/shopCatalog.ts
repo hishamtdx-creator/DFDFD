@@ -49,10 +49,10 @@ export const ADMIN_OWNER_EMAIL = 'hishamtdx@gmail.com';
 
 export const DEFAULT_RELEASE_FLAGS: ReleaseFeatureFlags = {
   shopEnabled: false,
-  characterPowersEnabled: false,
+  characterPowersEnabled: true,
   publicLaunched: false,
   disabledItemIds: [],
-  announcement: 'Pre-launch build: Shop & Character Powers unlock at official release.',
+  announcement: 'Pre-launch build: All 6 core survivors & balanced Power/Weakness kits live; Shop unlocks at official release.',
   updatedAtMs: 0,
 };
 
@@ -60,7 +60,9 @@ export const DEFAULT_OWNED_ITEMS: string[] = [
   'char_viktor',
   'char_elena',
   'char_marcus',
+  'char_nadia',
   'char_kenji',
+  'char_maya',
   'skin_classic',
   'flash_halogen',
   'emote_wave',
@@ -68,7 +70,7 @@ export const DEFAULT_OWNED_ITEMS: string[] = [
 ];
 
 export const SHOP_ITEMS: ShopItem[] = [
-  // A. CHARACTERS (4 starters free, 6 unlockable characters & variants)
+  // A. CHARACTERS (All 6 core classes free & playable; 4 specialist variants unlockable in Shop)
   {
     id: 'char_viktor',
     name: 'The Survivor — Viktor',
@@ -78,7 +80,7 @@ export const SHOP_ITEMS: ShopItem[] = [
     price: 0,
     freeDefault: true,
     characterId: 'viktor',
-    description: 'Balanced varsity survivor with Iron Will damage reduction.',
+    description: 'Power: Iron Will (45% shield) · Weakness: Heavy Frame (-5% sprint, +18% noise).',
   },
   {
     id: 'char_elena',
@@ -89,7 +91,7 @@ export const SHOP_ITEMS: ShopItem[] = [
     price: 0,
     freeDefault: true,
     characterId: 'elena',
-    description: 'High-stamina sprinter built to outrun the Warden.',
+    description: 'Power: Adrenaline Surge · Weakness: 85 HP & 4s post-sprint Exhaustion.',
   },
   {
     id: 'char_marcus',
@@ -100,7 +102,7 @@ export const SHOP_ITEMS: ShopItem[] = [
     price: 0,
     freeDefault: true,
     characterId: 'marcus',
-    description: 'Trauma medic who can heal himself and nearby teammates.',
+    description: 'Power: Field Triage squad heal · Weakness: Heavy pack slows sprint & gun recovery.',
   },
   {
     id: 'char_kenji',
@@ -111,27 +113,29 @@ export const SHOP_ITEMS: ShopItem[] = [
     price: 0,
     freeDefault: true,
     characterId: 'kenji',
-    description: 'Chief technician who repairs generators 50% faster.',
+    description: 'Power: Overclock Rig (2x muffled repair) · Weakness: Loud toolbelt (+25% noise) & slow regen.',
   },
   {
     id: 'char_nadia',
     name: 'The Ghost — Nadia',
     category: 'characters',
-    rarity: 'epic',
+    rarity: 'common',
     currency: 'coins',
-    price: 350,
+    price: 0,
+    freeDefault: true,
     characterId: 'nadia',
-    description: 'Stealth specialist with temporary Shadow Cloak invisibility to Warden hearing.',
+    description: 'Power: Shadow Cloak stealth · Weakness: 80 HP (+20% damage) & flashlight locked OFF while cloaked.',
   },
   {
     id: 'char_maya',
     name: 'The Scout — Maya',
     category: 'characters',
-    rarity: 'rare',
+    rarity: 'common',
     currency: 'coins',
-    price: 300,
+    price: 0,
+    freeDefault: true,
     characterId: 'maya',
-    description: 'Night recon scout who pulses and reveals nearby objectives.',
+    description: 'Power: Recon Pulse objective radar · Weakness: 85 HP, slow repairs & sonar alerts nearby Warden.',
   },
   {
     id: 'char_julian',

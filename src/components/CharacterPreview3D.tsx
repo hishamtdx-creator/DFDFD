@@ -104,6 +104,7 @@ export const CharacterPreview3D: React.FC<CharacterPreview3DProps> = ({
       skinId,
       flashlightId,
       powerVfxId,
+      defaultPowerHex: charCfg.powerVfxHex,
       showNameplate: false,
     });
     scene.add(rig.root);
@@ -157,9 +158,12 @@ export const CharacterPreview3D: React.FC<CharacterPreview3DProps> = ({
       rig.root.rotation.y = yaw;
 
       const curMode = modeRef.current;
+      const previewBurstCycle = elapsed % 1.5;
       animateSurvivorRig(rig, dt, 'idle', true, {
         elapsed,
         powerActive: curMode === 'power',
+        powerKind: charCfg.powerKind,
+        powerAnimTimer: curMode === 'power' ? Math.max(0.15, 1.1 - previewBurstCycle * 0.75) : 0,
         activeEmote: curMode === 'emote' ? emoteRef.current || 'emote_wave' : null,
       });
 

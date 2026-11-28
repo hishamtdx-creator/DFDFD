@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CHARACTERS, getCharacterConfig } from './characters';
+import { CHARACTERS, CORE_CHARACTER_IDS, getCharacterConfig } from './characters';
 import { LEVELS, STAGES, getLevelConfig } from './levels';
 import {
   findPath,
@@ -12,6 +12,7 @@ import {
 import {
   createPlayerState,
   createRoomState,
+  getMaxLegalPlayerSpeed,
   handleActivatePower,
   handleFireGun,
   handlePlayerInteraction,
@@ -103,29 +104,136 @@ test('10 unique survivor characters with custom health, stamina, and active powe
   const ids = new Set(CHARACTERS.map((c) => c.id));
   assert.equal(ids.size, 10);
 
-  // Elena (stamina_surge): restores stamina to full and starts power timer
+  // Elena (stamina_surge): restores +55% stamina and starts power timer
   const elena = createPlayerState('p1', null, 'Elena', 0, 1, true, 'elena');
-  const room = createRoomState('CHAR01', elena, 1, 5);
+  const room = createRoomState('CHAR01', elena, 1, 6);
   resetRoomForMatch(room, 1);
   elena.stamina = 20;
-  const surgeEvents = handleActivatePower(room, elena.id, 1000);
+  const surgeEvents = handleActivatePower(room, elena.id, 10_000);
   assert.equal(surgeEvents.length, 1);
   assert.equal(surgeEvents[0].type, 'power_activated');
-  assert.equal(elena.stamina, 20 + Math.round(getCharacterConfig('elena').maxStamina * 0.65));
+  assert.equal(surgeEvents[0].powerKind, 'stamina_surge');
+  assert.equal(elena.stamina, 20 + Math.round(getCharacterConfig('elena').maxStamina * 0.55));
   assert.ok(elena.powerActiveTimer > 0);
   assert.ok(elena.powerCooldownTimer > 0);
+  assert.ok(elena.powerAnimTimer > 0);
 
-  // Cannot reactivate during cooldown
-  const cdEvents = handleActivatePower(room, elena.id, 1200);
+  // Cannot reactivate during active power or cooldown (anti-cheat duplicate prevention)
+  const cdEvents = handleActivatePower(room, elena.id, 10_200);
   assert.equal(cdEvents.length, 0);
 
-  // Dr. Marcus Cole (self_patch): heals self immediately
+  // Dr. Marcus Cole (self_patch): heals self immediately (+26 HP)
   const marcus = createPlayerState('p2', null, 'Marcus', 1, 1, false, 'marcus');
   room.players.push(marcus);
   marcus.health = 50;
-  const healEvents = handleActivatePower(room, marcus.id, 1300);
+  const healEvents = handleActivatePower(room, marcus.id, 10_300);
   assert.equal(healEvents.length, 1);
-  assert.equal(marcus.health, 78);
+  assert.equal(marcus.health, 76);
+});
+
+test('all 6 core characters have balanced powers AND gameplay-impacting weaknesses enforced server-side', () => {
+  assert.equal(CORE_CHARACTER_IDS.length, 6);
+  for (const id of CORE_CHARACTER_IDS) {
+    const cfg = getCharacterConfig(id);
+    assert.ok(cfg.powerName.length > 0 && cfg.powerDescription.length > 0);
+    assert.ok(cfg.weaknessName.length > 0 && cfg.weaknessShort.length > 0 && cfg.weaknessDescription.length > 0);
+  }
+
+  // 1. VIKTOR (Survivor): Iron Will reduces hit damage by 45% (never invincible), weakness = louder & slower
+  const viktorCfg = getCharacterConfig('viktor');
+  assert.ok(viktorCfg.sprintSpeedBonus < 0 && viktorCfg.noiseMult > 1.1);
+  const viktor = createPlayerState('p-vik', null, 'Viktor', 0, 1, true, 'viktor');
+  const roomV = createRoomState('BAL001', viktor, 1, 6);
+  resetRoomForMatch(roomV, 1);
+  const level1 = getLevelConfig(1);
+  viktor.invulnTimer = 0;
+  handleActivatePower(roomV, viktor.id, 20_000);
+  assert.ok(viktor.powerActiveTimer > 0);
+  roomV.monster.x = viktor.x + 0.5;
+  roomV.monster.z = viktor.z;
+  roomV.monster.aiState = 'ATTACK_WINDUP';
+  roomV.monster.windupTimer = 0.05;
+  roomV.monster.targetPlayerId = viktor.id;
+  stepMonsterAI(roomV.monster, roomV.players, level1, roomV.secretPassages, false, 0.1, 20_100);
+  const expectedVikDmg = Math.max(8, Math.round(level1.monsterAttackDamage * viktorCfg.incomingDamageMult * 0.55));
+  assert.equal(viktor.health, viktor.maxHealth - expectedVikDmg, 'Viktor takes 45% reduced damage, never 0');
+
+  // 2. ELENA (Runner): Adrenaline Surge transitions into 4.0s Adrenaline Crash exhaustion reducing legal max speed
+  const elena = createPlayerState('p-ele', null, 'Elena', 0, 1, true, 'elena');
+  const roomE = createRoomState('BAL002', elena, 1, 6);
+  resetRoomForMatch(roomE, 1);
+  const normalMaxSpeed = getMaxLegalPlayerSpeed(elena);
+  handleActivatePower(roomE, elena.id, 30_000);
+  const surgeMaxSpeed = getMaxLegalPlayerSpeed(elena);
+  assert.ok(surgeMaxSpeed > normalMaxSpeed, 'Adrenaline Surge boosts max sprint speed');
+  // Tick power down until expiration -> triggers weakness_triggered exhaustion debuff!
+  let sawWeaknessEvent = false;
+  for (let i = 0; i < 60; i++) {
+    const evs = stepRoomSimulation(roomE, 0.1, 30_100 + i * 100);
+    if (evs.some((e) => e.type === 'weakness_triggered')) sawWeaknessEvent = true;
+  }
+  assert.equal(sawWeaknessEvent, true, 'Elena must trigger Adrenaline Crash exhaustion when surge ends');
+  assert.ok(elena.weaknessDebuffTimer > 0);
+  assert.ok(getMaxLegalPlayerSpeed(elena) < normalMaxSpeed, 'Exhaustion lowers legal max speed');
+  // Cannot activate power while exhausted even if cooldown were manipulated
+  elena.powerCooldownTimer = 0;
+  assert.equal(handleActivatePower(roomE, elena.id, 90_000).length, 0);
+
+  // 3. MARCUS (Medic): Encumbered Trauma Kit increases firearm cooldown by 30% compared to Viktor
+  const marcus = createPlayerState('p-mar', null, 'Marcus', 0, 1, true, 'marcus');
+  const roomM = createRoomState('BAL003', marcus, 1, 6);
+  resetRoomForMatch(roomM, 1);
+  handleFireGun(roomM, marcus.id, 0, 0, 40_000);
+  handleFireGun(roomV, viktor.id, 0, 0, 40_000);
+  assert.ok(
+    marcus.fireCooldownTimer >= viktor.fireCooldownTimer * 1.28,
+    `Marcus (${marcus.fireCooldownTimer}) should suffer +30% slower gun fire cooldown vs Viktor (${viktor.fireCooldownTimer})`
+  );
+
+  // 4. NADIA (Ghost): Shadow Cloak forces flashlight OFF + Glass Phantom takes +20% dmg & -15 HP medkit penalty
+  const nadia = createPlayerState('p-nad', null, 'Nadia', 0, 1, true, 'nadia');
+  const roomN = createRoomState('BAL004', nadia, 1, 6);
+  resetRoomForMatch(roomN, 1);
+  assert.equal(nadia.maxHealth, 80);
+  nadia.flashlightOn = true;
+  handleActivatePower(roomN, nadia.id, 50_000);
+  assert.equal(nadia.flashlightOn, false, 'Shadow Cloak weakness must force flashlight OFF');
+  // Medkit heals 30 instead of 45 (-15 penalty)
+  const med = roomN.medkits[0];
+  nadia.x = med.x;
+  nadia.z = med.z;
+  nadia.health = 20;
+  handlePlayerInteraction(roomN, nadia.id, 'medkit', med.id, 0.1, 50_200);
+  assert.equal(nadia.health, 50, 'Nadia receives 45 - 15 = +30 HP from medkits');
+
+  // 5. KENJI (Engineer): Overclock doubles generator repair speed; weakness = +25% louder & slower regen
+  const kenji = createPlayerState('p-ken', null, 'Kenji', 0, 1, true, 'kenji');
+  const kenjiCfg = getCharacterConfig('kenji');
+  assert.ok(kenjiCfg.noiseMult >= 1.25 && kenjiCfg.staminaRegenMult < 0.85);
+  const roomK = createRoomState('BAL005', kenji, 1, 6);
+  resetRoomForMatch(roomK, 1);
+  const gen = roomK.generators[0];
+  kenji.x = gen.x;
+  kenji.z = gen.z;
+  handlePlayerInteraction(roomK, kenji.id, 'generator', gen.id, 0.5, 60_000);
+  const baseProgress = gen.progress;
+  gen.progress = 0;
+  handleActivatePower(roomK, kenji.id, 60_100);
+  handlePlayerInteraction(roomK, kenji.id, 'generator', gen.id, 0.5, 60_200);
+  assert.ok(gen.progress > baseProgress * 1.9, 'Overclock Rig must double generator repair rate');
+
+  // 6. MAYA (Scout): Recon Pulse reveals objectives AND Sonar Ping alerts nearby Warden within 20m
+  const maya = createPlayerState('p-may', null, 'Maya', 0, 1, true, 'maya');
+  const roomS = createRoomState('BAL006', maya, 1, 6);
+  resetRoomForMatch(roomS, 1);
+  roomS.monster.aiState = 'PATROL';
+  roomS.monster.x = maya.x + 12;
+  roomS.monster.z = maya.z;
+  const scoutEvs = handleActivatePower(roomS, maya.id, 70_000);
+  assert.ok(scoutEvs.some((e) => e.type === 'power_activated' && e.powerKind === 'scout_pulse'));
+  assert.equal(roomS.monster.aiState, 'INVESTIGATE', 'Sonar Ping weakness alerts Warden within 20m');
+  assert.equal(roomS.monster.lastKnownX, maya.x);
+  assert.equal(roomS.monster.lastKnownZ, maya.z);
 });
 
 test('5 guns per full stage, 7 bullets each, pickup reload, LOS stun, and wall blocking', () => {
@@ -303,11 +411,12 @@ test('medkits heal injured survivors without wasting charges at full health', ()
   assert.equal(healEvents.length, 1);
   assert.equal(healEvents[0].type, 'medkit_used');
   assert.equal(med.collected, true);
-  assert.equal(host.health, 85);
+  // Default Survivor (Viktor) heals 45 + 5 medkitBonusHp = 50 -> 90 HP
+  assert.equal(host.health, 90);
 
   const reuseEvents = handlePlayerInteraction(room, host.id, 'medkit', med.id, 0.1, 1400);
   assert.equal(reuseEvents.length, 0);
-  assert.equal(host.health, 85);
+  assert.equal(host.health, 90);
 });
 
 test('timeout ends match in gameover when no one escaped', () => {

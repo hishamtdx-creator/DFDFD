@@ -15,6 +15,7 @@ import {
   Lock,
   Smile,
   Radar,
+  AlertTriangle,
 } from 'lucide-react';
 import type { GraphicsQuality, HudSnapshot } from '../game/GameEngine';
 import type { ConnectionState } from '../network/multiplayerClient';
@@ -130,6 +131,28 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           style={{
             opacity: vignetteOpacity,
             boxShadow: 'inset 0 0 130px 42px rgba(175, 18, 24, 0.88)',
+          }}
+        />
+      )}
+
+      {/* Power Activation Peripheral VFX Surge (zero backdrop-filter!) */}
+      {hud.powerFlash > 0.03 && (
+        <div
+          className="fixed inset-0 pointer-events-none"
+          style={{
+            opacity: hud.powerFlash * 0.65,
+            boxShadow: `inset 0 0 110px 28px ${hud.powerFlashColor}`,
+          }}
+        />
+      )}
+
+      {/* Exhaustion / Active Weakness Border Warning */}
+      {hud.weaknessDebuffTimer > 0 && (
+        <div
+          className="fixed inset-0 pointer-events-none"
+          style={{
+            opacity: 0.42,
+            boxShadow: 'inset 0 0 90px 22px rgba(217, 70, 56, 0.65)',
           }}
         />
       )}
@@ -325,7 +348,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           </svg>
           {hud.scoutPulseActive && (
             <div className="mt-1 flex items-center justify-center gap-1 text-[9px] font-mono-hud uppercase text-[#38bdf8]">
-              <Radar className="w-3 h-3 animate-pulse" />
+              <Radar className="w-3 h-3" />
               Recon Active
             </div>
           )}
@@ -434,9 +457,15 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         <div className="bg-[#0a0d14]/86 border border-[#2a3140] px-2 py-1.5 sm:px-2.5 sm:py-2 space-y-1 w-[124px] sm:w-auto sm:min-w-[152px]">
           {room.players.map((p) => (
             <div key={p.id} className="flex items-center justify-between gap-1.5 sm:gap-3 text-[10px] sm:text-[11px]">
-              <span className="flex items-center gap-1 sm:gap-1.5 truncate max-w-[70px] sm:max-w-[96px] text-[#e8e3d9]">
+              <span className="flex items-center gap-1 sm:gap-1.5 truncate max-w-[76px] sm:max-w-[106px] text-[#e8e3d9]">
                 <span className="w-2 h-2 shrink-0" style={{ backgroundColor: p.color }} />
-                {p.name}
+                <span className="truncate">{p.name}</span>
+                {p.powerActiveTimer > 0 && (
+                  <Zap className="w-2.5 h-2.5 shrink-0 text-[#f0c259]" aria-label="Power Active" />
+                )}
+                {(p.weaknessDebuffTimer ?? 0) > 0 && (
+                  <AlertTriangle className="w-2.5 h-2.5 shrink-0 text-[#f87171]" aria-label="Exhausted" />
+                )}
               </span>
               <span
                 className={`font-mono-hud text-[9px] sm:text-[10px] uppercase shrink-0 ${
@@ -448,7 +477,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                         ? 'text-[#f87171]'
                         : p.hidingLockerId
                           ? 'text-[#fbbf24]'
-                          : 'text-[#9ba4b8]'
+                          : (p.weaknessDebuffTimer ?? 0) > 0
+                            ? 'text-[#fca5a5]'
+                            : 'text-[#9ba4b8]'
                 }`}
               >
                 {p.connected === false
@@ -612,18 +643,21 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         const ghostHpPct = Math.max(0, Math.min(100, (ghostHealth / Math.max(1, hud.maxHealth)) * 100));
         const stamPct = Math.max(0, Math.min(100, (hud.stamina / Math.max(1, hud.maxStamina)) * 100));
         const powerActive = hud.powerActiveTimer > 0;
-        const powerReady = hud.powerCooldownTimer <= 0 && !hud.hiding;
+        const exhausted = hud.weaknessDebuffTimer > 0;
+        const powerReady = !powerActive && !exhausted && hud.powerCooldownTimer <= 0 && !hud.hiding;
         const powerBarPct = powerActive
           ? Math.max(0, Math.min(100, (hud.powerActiveTimer / Math.max(0.1, hud.powerDurationSec)) * 100))
-          : powerReady
-            ? 100
-            : Math.max(
-                0,
-                Math.min(100, (1 - hud.powerCooldownTimer / Math.max(0.1, hud.powerCooldownSec)) * 100)
-              );
+          : exhausted
+            ? 0
+            : powerReady
+              ? 100
+              : Math.max(
+                  0,
+                  Math.min(100, (1 - hud.powerCooldownTimer / Math.max(0.1, hud.powerCooldownSec)) * 100)
+                );
 
         return (
-          <div className="absolute bottom-2 left-2 sm:bottom-4 sm:left-4 bg-[#0a0d14]/88 border border-[#2d3546] px-2.5 py-2 sm:px-3.5 sm:py-2.5 w-[178px] sm:w-[246px] space-y-1.5 sm:space-y-2">
+          <div className="absolute bottom-2 left-2 sm:bottom-4 sm:left-4 bg-[#0a0d14]/88 border border-[#2d3546] px-2.5 py-2 sm:px-3.5 sm:py-2.5 w-[184px] sm:w-[254px] space-y-1.5 sm:space-y-2">
             {/* Character Tag */}
             <div className="flex items-center justify-between text-[9px] sm:text-[10px] font-mono-hud uppercase tracking-wider border-b border-[#1c2333] pb-1">
               <span className="flex items-center gap-1.5 text-[#f2ede4] truncate">
@@ -689,7 +723,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               </div>
             </div>
 
-            {/* Character Active Power Button [R] (Gated until Official Launch / Admin QA) */}
+            {/* Character Active Power Button [R] */}
             <button
               type="button"
               tabIndex={-1}
@@ -699,7 +733,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 onActivatePower();
               }}
               className={`w-full text-left pt-1 pointer-events-auto cursor-pointer disabled:cursor-default ${
-                powersEnabled && powerReady ? 'opacity-100' : 'opacity-80'
+                powersEnabled && powerReady ? 'opacity-100' : 'opacity-85'
               }`}
             >
               <div className="flex items-center justify-between text-[9px] sm:text-[10px] font-mono-hud uppercase tracking-wider mb-0.5">
@@ -717,18 +751,22 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                       ? 'text-[#8f99ad]'
                       : powerActive
                         ? 'text-[#4ade80]'
-                        : powerReady
-                          ? 'text-[#38bdf8]'
-                          : 'text-[#94a3b8]'
+                        : exhausted
+                          ? 'text-[#f87171]'
+                          : powerReady
+                            ? 'text-[#38bdf8]'
+                            : 'text-[#94a3b8]'
                   }`}
                 >
                   {!powersEnabled
-                    ? 'LAUNCH'
+                    ? 'PAUSED'
                     : powerActive
                       ? `${hud.powerActiveTimer.toFixed(1)}s`
-                      : powerReady
-                        ? 'READY'
-                        : `${Math.ceil(hud.powerCooldownTimer)}s`}
+                      : exhausted
+                        ? `EXH ${hud.weaknessDebuffTimer.toFixed(1)}s`
+                        : powerReady
+                          ? 'READY'
+                          : `${Math.ceil(hud.powerCooldownTimer)}s`}
                 </span>
               </div>
               <div className="h-2 bg-[#131824] border border-[#3a455c] overflow-hidden">
@@ -738,14 +776,38 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                       ? 'bg-[#333c4d]'
                       : powerActive
                         ? 'bg-[#34d399]'
-                        : powerReady
-                          ? 'bg-[#d4a559]'
-                          : 'bg-[#64748b]'
+                        : exhausted
+                          ? 'bg-[#dc2626]'
+                          : powerReady
+                            ? 'bg-[#d4a559]'
+                            : 'bg-[#64748b]'
                   }`}
                   style={{ width: `${powersEnabled ? powerBarPct : 0}%` }}
                 />
               </div>
             </button>
+
+            {/* Clear Character Weakness Indicator */}
+            <div
+              className={`flex items-center justify-between gap-1.5 px-2 py-1 border text-[9px] font-mono-hud uppercase ${
+                hud.weaknessActiveReason
+                  ? 'bg-[#2c1115] border-[#dc2626] text-[#fecaca]'
+                  : 'bg-[#120d11] border-[#3d232a] text-[#d6a3a9]'
+              }`}
+              title={`${character.weaknessName}: ${character.weaknessDescription}`}
+            >
+              <span className="flex items-center gap-1 truncate">
+                <AlertTriangle className="w-3 h-3 shrink-0 text-[#f87171]" />
+                <span className="truncate">
+                  {hud.weaknessActiveReason ?? character.weaknessName}
+                </span>
+              </span>
+              {!hud.weaknessActiveReason && (
+                <span className="hidden sm:inline text-[8px] text-[#b8868d] shrink-0">
+                  {character.weaknessShort.split(',')[0]}
+                </span>
+              )}
+            </div>
           </div>
         );
       })()}
@@ -862,22 +924,33 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               <button
                 type="button"
                 onClick={onActivatePower}
-                disabled={!powersEnabled || hud.powerCooldownTimer > 0}
+                disabled={
+                  !powersEnabled ||
+                  hud.powerActiveTimer > 0 ||
+                  hud.powerCooldownTimer > 0 ||
+                  hud.weaknessDebuffTimer > 0
+                }
                 className={`px-2 py-2 border text-[10px] font-mono-hud font-bold uppercase ${
                   !powersEnabled
                     ? 'bg-[#11151f]/80 border-[#2d3546] text-[#64748b]'
                     : hud.powerActiveTimer > 0
                       ? 'bg-[#123828]/95 border-[#34d399] text-[#6ee7b7]'
-                      : hud.powerCooldownTimer <= 0
-                        ? 'bg-[#2b2010]/95 border-[#d4a559] text-[#f5d08a]'
-                        : 'bg-[#11151f]/80 border-[#2d3546] text-[#64748b]'
+                      : hud.weaknessDebuffTimer > 0
+                        ? 'bg-[#2c1115]/95 border-[#dc2626] text-[#fca5a5]'
+                        : hud.powerCooldownTimer <= 0
+                          ? 'bg-[#2b2010]/95 border-[#d4a559] text-[#f5d08a]'
+                          : 'bg-[#11151f]/80 border-[#2d3546] text-[#64748b]'
                 }`}
               >
                 {!powersEnabled
-                  ? 'Locked'
-                  : hud.powerCooldownTimer > 0
-                    ? `CD ${Math.ceil(hud.powerCooldownTimer)}s`
-                    : 'Power'}
+                  ? 'Paused'
+                  : hud.powerActiveTimer > 0
+                    ? `${hud.powerActiveTimer.toFixed(1)}s`
+                    : hud.weaknessDebuffTimer > 0
+                      ? `EXH ${Math.ceil(hud.weaknessDebuffTimer)}s`
+                      : hud.powerCooldownTimer > 0
+                        ? `CD ${Math.ceil(hud.powerCooldownTimer)}s`
+                        : 'Power'}
               </button>
               <button
                 type="button"

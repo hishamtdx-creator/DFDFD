@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   Lock,
   ShoppingBag,
@@ -8,7 +9,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { CHARACTERS, getCharacterConfig } from '../shared/characters';
+import { CHARACTERS, CORE_CHARACTER_IDS, getCharacterConfig } from '../shared/characters';
 import {
   getCharacterShopItem,
   isCharacterUnlocked,
@@ -31,7 +32,7 @@ interface CharacterSelectModalProps {
   onOpenShopForCharacter: (characterId: string) => void;
 }
 
-const CORE_ARCHETYPE_IDS = ['viktor', 'elena', 'marcus', 'nadia', 'kenji', 'maya'];
+const CORE_ARCHETYPE_IDS: string[] = [...CORE_CHARACTER_IDS];
 
 export const CharacterSelectModal: React.FC<CharacterSelectModalProps> = ({
   open,
@@ -70,24 +71,31 @@ export const CharacterSelectModal: React.FC<CharacterSelectModalProps> = ({
   const unlocked = !isDisabledByAdmin && isCharacterUnlocked(inspected.id, ownedItemIds);
   const isSelected = selectedCharacterId === inspected.id;
 
+  const sprintTotal = 6.9 + inspected.sprintSpeedBonus;
+  const stealthScore = Math.max(
+    18,
+    Math.min(100, Math.round((1 / (inspected.noiseMult * inspected.visionMult)) * 68))
+  );
   const statPct = {
-    health: Math.round((inspected.maxHealth / 130) * 100),
-    stamina: Math.round((inspected.maxStamina / 180) * 100),
-    repair: Math.min(100, Math.round((inspected.repairSpeedMult / 1.5) * 100)),
-    battery: Math.min(100, Math.round((1 / inspected.batteryDrainMult / 1.45) * 100)),
+    health: Math.min(100, Math.round((inspected.maxHealth / 130) * 100)),
+    stamina: Math.min(100, Math.round((inspected.maxStamina / 165) * 100)),
+    sprint: Math.min(100, Math.round(((sprintTotal - 5.8) / 2.2) * 100)),
+    repair: Math.min(100, Math.round((inspected.repairSpeedMult / 1.45) * 100)),
+    stealth: stealthScore,
+    battery: Math.min(100, Math.round((1 / inspected.batteryDrainMult / 1.4) * 100)),
   };
 
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#04060a]/92 p-3 sm:p-5">
-      <div className="w-full max-w-6xl max-h-[92vh] overflow-y-auto bg-[#0c0f16] border border-[#343e52] shadow-2xl flex flex-col">
+      <div className="w-full max-w-6xl max-h-[94vh] overflow-y-auto bg-[#0c0f16] border border-[#343e52] shadow-2xl flex flex-col">
         {/* Header */}
-        <div className="flex items-center justify-between gap-3 px-5 sm:px-7 py-4 border-b border-[#222938]">
+        <div className="flex items-center justify-between gap-3 px-5 sm:px-6 py-3 border-b border-[#222938]">
           <div>
-            <h2 className="font-display text-xl sm:text-2xl font-bold tracking-wider text-[#f2ede4]">
-              Survivor Roster &amp; Character Powers
+            <h2 className="font-display text-lg sm:text-xl font-bold tracking-wider text-[#f2ede4]">
+              Survivor Roster · Powers &amp; Weaknesses
             </h2>
             <p className="text-xs text-[#949db0] mt-0.5">
-              6 Core Survivor Classes + 4 Specialists · Each with unique 3D model, animations, and balanced active power.
+              All 6 Core Classes Unlocked &amp; Balanced · Every survivor carries one unique active Power and one gameplay Weakness.
             </p>
           </div>
           <button
@@ -102,9 +110,9 @@ export const CharacterSelectModal: React.FC<CharacterSelectModalProps> = ({
         </div>
 
         {/* Main 2-Column Showcase */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 p-5 sm:p-7">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 p-4 sm:p-5">
           {/* Left: Character Grid (7 cols) */}
-          <div className="lg:col-span-7 space-y-4">
+          <div className="lg:col-span-7 space-y-3">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-mono-hud uppercase tracking-[0.18em] text-[#d4a559]">
                 Core Classes &amp; Specialists ({orderedCharacters.length})
@@ -166,14 +174,22 @@ export const CharacterSelectModal: React.FC<CharacterSelectModalProps> = ({
                       </div>
                     </div>
 
-                    <div className="mt-2 flex items-center justify-between text-[10px] font-mono-hud text-[#9aa5ba]">
-                      <span className="flex items-center gap-1 text-[#e6c57a] truncate">
-                        <Zap className="w-3 h-3 shrink-0" />
-                        {c.powerName}
-                      </span>
-                      <span className="shrink-0 ml-2">
-                        HP {c.maxHealth} · STAM {c.maxStamina}
-                      </span>
+                    <div className="mt-2 space-y-1 text-[10px] font-mono-hud text-[#9aa5ba]">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="flex items-center gap-1 text-[#f0c259] truncate">
+                          <Zap className="w-3 h-3 shrink-0" />
+                          {c.powerName}
+                        </span>
+                        <span className="shrink-0">
+                          HP {c.maxHealth} · STAM {c.maxStamina}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1 text-[#fca5a5] truncate">
+                        <AlertTriangle className="w-3 h-3 shrink-0 text-[#f87171]" />
+                        <span className="truncate">
+                          {c.weaknessName}: {c.weaknessShort}
+                        </span>
+                      </div>
                     </div>
                   </button>
                 );
@@ -181,11 +197,11 @@ export const CharacterSelectModal: React.FC<CharacterSelectModalProps> = ({
             </div>
           </div>
 
-          {/* Right: 3D Preview + Details + Power Box (5 cols) */}
-          <div className="lg:col-span-5 bg-[#10141e] border border-[#2a3346] p-4 sm:p-5 flex flex-col justify-between gap-4">
+          {/* Right: 3D Preview + Details + Power & Weakness Box (5 cols) */}
+          <div className="lg:col-span-5 bg-[#10141e] border border-[#2a3346] p-3.5 sm:p-4 flex flex-col justify-between gap-3">
             <div>
               {/* 3D Showcase Canvas */}
-              <div className="relative bg-gradient-to-b from-[#151c2c] to-[#0a0d14] border border-[#262f42] overflow-hidden mb-3">
+              <div className="relative bg-gradient-to-b from-[#151c2c] to-[#0a0d14] border border-[#262f42] overflow-hidden mb-2.5">
                 <CharacterPreview3D
                   characterId={inspected.id}
                   skinId={equippedSkinId}
@@ -193,7 +209,7 @@ export const CharacterSelectModal: React.FC<CharacterSelectModalProps> = ({
                   powerVfxId={equippedPowerVfxId}
                   previewMode={previewMode}
                   emoteId={equippedEmoteId}
-                  className="w-full h-60 sm:h-64"
+                  className="w-full h-44 sm:h-48"
                 />
                 {/* Animation Preview Switcher */}
                 <div className="absolute bottom-2 left-2 right-2 flex items-center justify-between gap-1.5">
@@ -220,35 +236,75 @@ export const CharacterSelectModal: React.FC<CharacterSelectModalProps> = ({
               </div>
 
               {/* Archetype & Description */}
-              <div className="mb-3">
+              <div className="mb-2.5">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-mono-hud uppercase tracking-[0.18em] text-[#d4a559]">
+                  <span className="text-[10px] font-mono-hud uppercase tracking-[0.18em] text-[#d4a559]">
                     {inspected.archetype}
                   </span>
-                  <span className="text-[11px] font-mono-hud text-[#93c5fd]">
+                  <span className="text-[10px] font-mono-hud text-[#93c5fd]">
                     {inspected.role}
                   </span>
                 </div>
-                <h3 className="font-display text-2xl font-bold text-[#f2ede4] mt-0.5">
+                <h3 className="font-display text-xl font-bold text-[#f2ede4] mt-0.5">
                   {inspected.name}
                 </h3>
-                <p className="text-xs text-[#b3bccd] leading-relaxed mt-1">
+                <p className="text-[11px] text-[#b3bccd] leading-snug mt-0.5">
                   {inspected.description}
                 </p>
               </div>
 
-              {/* Stat Bars */}
-              <div className="grid grid-cols-2 gap-x-4 gap-y-2 mb-4">
+              {/* 6-Axis Balanced Stat Bars (weaknesses highlighted in crimson) */}
+              <div className="grid grid-cols-2 gap-x-3.5 gap-y-1.5 mb-2.5">
                 {[
-                  { label: 'Vitality', val: `${inspected.maxHealth} HP`, pct: statPct.health, color: '#cc2b2f' },
-                  { label: 'Stamina', val: `${inspected.maxStamina}`, pct: statPct.stamina, color: '#4ea1e8' },
-                  { label: 'Repair Speed', val: `${Math.round(inspected.repairSpeedMult * 100)}%`, pct: statPct.repair, color: '#e69e42' },
-                  { label: 'Battery Eff.', val: `${Math.round((1 / inspected.batteryDrainMult) * 100)}%`, pct: statPct.battery, color: '#34d399' },
+                  {
+                    label: 'Vitality',
+                    val: `${inspected.maxHealth} HP`,
+                    pct: statPct.health,
+                    color: inspected.maxHealth < 95 ? '#f87171' : '#cc2b2f',
+                    isWeak: inspected.maxHealth < 95,
+                  },
+                  {
+                    label: 'Stamina',
+                    val: `${inspected.maxStamina}`,
+                    pct: statPct.stamina,
+                    color: '#4ea1e8',
+                    isWeak: inspected.staminaRegenMult < 0.9,
+                  },
+                  {
+                    label: 'Sprint Pace',
+                    val: `${sprintTotal.toFixed(1)} m/s`,
+                    pct: statPct.sprint,
+                    color: inspected.sprintSpeedBonus < 0 ? '#f87171' : '#38bdf8',
+                    isWeak: inspected.sprintSpeedBonus < 0,
+                  },
+                  {
+                    label: 'Repair Speed',
+                    val: `${Math.round(inspected.repairSpeedMult * 100)}%`,
+                    pct: statPct.repair,
+                    color: inspected.repairSpeedMult < 0.95 ? '#f87171' : '#e69e42',
+                    isWeak: inspected.repairSpeedMult < 0.95,
+                  },
+                  {
+                    label: 'Stealth',
+                    val: `${Math.round(inspected.noiseMult * 100)}% Noise`,
+                    pct: statPct.stealth,
+                    color: inspected.noiseMult > 1.05 || inspected.visionMult > 1.05 ? '#f87171' : '#a78bfa',
+                    isWeak: inspected.noiseMult > 1.05 || inspected.visionMult > 1.05,
+                  },
+                  {
+                    label: 'Battery Eff.',
+                    val: `${Math.round((1 / inspected.batteryDrainMult) * 100)}%`,
+                    pct: statPct.battery,
+                    color: inspected.batteryDrainMult > 1.05 ? '#f87171' : '#34d399',
+                    isWeak: inspected.batteryDrainMult > 1.05,
+                  },
                 ].map((st) => (
                   <div key={st.label}>
                     <div className="flex items-center justify-between text-[10px] font-mono-hud uppercase mb-1">
-                      <span className="text-[#8f99ad]">{st.label}</span>
-                      <span className="text-[#f2ede4] font-bold">{st.val}</span>
+                      <span className={st.isWeak ? 'text-[#fca5a5]' : 'text-[#8f99ad]'}>{st.label}</span>
+                      <span className={st.isWeak ? 'text-[#fca5a5] font-bold' : 'text-[#f2ede4] font-bold'}>
+                        {st.val}
+                      </span>
                     </div>
                     <div className="h-1.5 bg-[#181e2c] border border-[#2a3448] overflow-hidden">
                       <div className="h-full" style={{ width: `${st.pct}%`, backgroundColor: st.color }} />
@@ -257,32 +313,46 @@ export const CharacterSelectModal: React.FC<CharacterSelectModalProps> = ({
                 ))}
               </div>
 
-              {/* Unique Power Box */}
-              <div className="bg-[#0b0e15] border border-[#3a3222] p-3">
-                <div className="flex items-center justify-between gap-2 mb-1">
-                  <span className="flex items-center gap-1.5 text-xs font-mono-hud font-bold uppercase text-[#f0c259]">
-                    <Zap className="w-3.5 h-3.5" />
-                    {inspected.powerName} [R]
-                  </span>
-                  <span className="text-[10px] font-mono-hud text-[#9ba5b8]">
-                    {inspected.powerDurationSec > 0 ? `${inspected.powerDurationSec}s Active · ` : ''}
-                    {inspected.powerCooldownSec}s CD
-                  </span>
-                </div>
-                <p className="text-xs text-[#cbd4e3] leading-snug">
-                  {inspected.powerDescription}
-                </p>
-                {!powersActive && (
-                  <div className="mt-2 pt-2 border-t border-[#282317] flex items-center gap-1.5 text-[10px] font-mono-hud text-[#f0c259]">
-                    <Sparkles className="w-3 h-3 shrink-0" />
-                    Pre-launch: Special powers activate in-game upon official release.
+              {/* Unique Power Box + Meaningful Weakness Box */}
+              <div className="space-y-2">
+                <div className="bg-[#0b0e15] border border-[#473c24] p-2.5">
+                  <div className="flex items-center justify-between gap-2 mb-0.5">
+                    <span className="flex items-center gap-1.5 text-[11px] font-mono-hud font-bold uppercase text-[#f0c259]">
+                      <Zap className="w-3.5 h-3.5 shrink-0" />
+                      Power: {inspected.powerName} [R]
+                    </span>
+                    <span className="text-[10px] font-mono-hud text-[#9ba5b8] shrink-0">
+                      {inspected.powerDurationSec > 0 ? `${inspected.powerDurationSec}s · ` : ''}
+                      {inspected.powerCooldownSec}s CD
+                    </span>
                   </div>
-                )}
+                  <p className="text-[11px] text-[#cbd4e3] leading-snug">
+                    {inspected.powerDescription}
+                  </p>
+                  {!powersActive && (
+                    <div className="mt-1.5 pt-1.5 border-t border-[#282317] flex items-center gap-1.5 text-[10px] font-mono-hud text-[#f0c259]">
+                      <Sparkles className="w-3 h-3 shrink-0" />
+                      Admin currently paused active powers for this server.
+                    </div>
+                  )}
+                </div>
+
+                <div className="bg-[#160c10] border border-[#5e242a] p-2.5">
+                  <div className="flex items-center justify-between gap-2 mb-0.5">
+                    <span className="flex items-center gap-1.5 text-[11px] font-mono-hud font-bold uppercase text-[#fca5a5] truncate">
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-[#f87171]" />
+                      <span className="truncate">Weakness: {inspected.weaknessName}</span>
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[#e2c6ca] leading-snug">
+                    {inspected.weaknessDescription}
+                  </p>
+                </div>
               </div>
             </div>
 
             {/* Bottom Action CTA */}
-            <div className="pt-1">
+            <div>
               {isDisabledByAdmin ? (
                 <div className="w-full py-3 px-4 bg-[#1d1416] border border-[#6e2427] text-center text-xs font-mono-hud uppercase text-[#fca5a5]">
                   Temporarily Disabled by Administrator

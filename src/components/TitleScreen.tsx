@@ -19,6 +19,7 @@ import {
   Coins,
   Gem,
   ChevronRight,
+  AlertTriangle,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import type { SurvivorProfile } from '../firebase/firebase';
@@ -480,21 +481,29 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                     Characters <ChevronRight className="w-3.5 h-3.5" />
                   </span>
                 </div>
-                <div className="flex items-center justify-between gap-2 text-[11px] text-[#cdd5e3] pt-1 border-t border-[#1e2636]">
-                  <span className="flex items-center gap-1.5 truncate">
-                    <Zap className="w-3.5 h-3.5 text-[#f0c259] shrink-0" />
-                    <strong className="text-[#f0c259] font-mono-hud uppercase">
-                      {curChar.powerName}
-                    </strong>
-                    {!powersLive && (
-                      <span className="text-[9px] font-mono-hud uppercase text-[#8f99ad]">
-                        (Launch)
-                      </span>
-                    )}
-                  </span>
-                  <span className="text-[10px] font-mono-hud text-[#9ba5b8] shrink-0">
-                    HP {curChar.maxHealth} · STAM {curChar.maxStamina}
-                  </span>
+                <div className="space-y-1 pt-1.5 border-t border-[#1e2636]">
+                  <div className="flex items-center justify-between gap-2 text-[11px] text-[#cdd5e3]">
+                    <span className="flex items-center gap-1.5 truncate">
+                      <Zap className="w-3.5 h-3.5 text-[#f0c259] shrink-0" />
+                      <strong className="text-[#f0c259] font-mono-hud uppercase">
+                        {curChar.powerName}
+                      </strong>
+                      {!powersLive && (
+                        <span className="text-[9px] font-mono-hud uppercase text-[#8f99ad]">
+                          (Paused)
+                        </span>
+                      )}
+                    </span>
+                    <span className="text-[10px] font-mono-hud text-[#9ba5b8] shrink-0">
+                      HP {curChar.maxHealth} · STAM {curChar.maxStamina}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 text-[10px] font-mono-hud text-[#fca5a5] truncate">
+                    <AlertTriangle className="w-3 h-3 text-[#f87171] shrink-0" />
+                    <span className="truncate">
+                      Weakness: {curChar.weaknessName} ({curChar.weaknessShort})
+                    </span>
+                  </div>
                 </div>
               </button>
             </div>

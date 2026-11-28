@@ -8,6 +8,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { getCharacterConfig } from '../shared/characters';
 import { resolveCircleWallCollision, worldToGrid } from '../shared/collision';
 import {
+  EXHAUSTION_SPEED_MULT,
   PLAYER_CROUCH_SPEED,
   PLAYER_RADIUS,
   PLAYER_SPRINT_SPEED,
@@ -88,6 +89,10 @@ export interface HudSnapshot {
   playerZ: number;
   playerYaw: number;
   damageFlash: number;
+  powerFlash: number;
+  powerFlashColor: string;
+  weaknessDebuffTimer: number;
+  weaknessActiveReason: string | null;
   scoutPulseActive: boolean;
   activeEmote: string | null;
 }
@@ -265,6 +270,9 @@ export class GameEngine {
   private cameraTrauma = 0;
   private hitstopTimer = 0;
   private damageFlash = 0;
+  private powerFlash = 0;
+  private powerFlashColor = '#f59e0b';
+  private powerCastAnim = 0;
   private lastKnownHealth = 100;
 
   // Spectator state
@@ -1013,6 +1021,7 @@ export class GameEngine {
           skinId: p.skinId,
           flashlightId: p.flashlightId,
           powerVfxId: p.powerVfxId,
+          defaultPowerHex: charCfg.powerVfxHex,
         });
         rig.root.position.set(p.x, p.y, p.z);
         this.levelGroup.add(rig.root);
@@ -1058,21 +1067,41 @@ export class GameEngine {
         if (ev.x !== undefined && ev.z !== undefined) this.spawnParticles(ev.x, 1.5, ev.z, 26);
         break;
       case 'power_activated': {
-        this.audio.playPowerActivate();
+        const actor = this.room?.players.find((p) => p.id === ev.actorId);
+        const actorChar = getCharacterConfig(actor?.characterId);
+        const powerKind = ev.powerKind ?? actorChar.powerKind;
+        this.audio.playPowerActivate(powerKind);
         const vfxItem = getShopItemById(ev.powerVfxId);
+        const vfxHex =
+          ev.powerVfxId && ev.powerVfxId !== 'vfx_standard' && vfxItem?.powerVfxHex
+            ? vfxItem.powerVfxHex
+            : actorChar.powerVfxHex;
         const burstMat = this.burstMesh.material as THREE.MeshBasicMaterial;
-        if (burstMat && vfxItem?.powerVfxHex) {
-          burstMat.color.setHex(vfxItem.powerVfxHex);
+        if (burstMat) {
+          burstMat.color.setHex(vfxHex);
         }
         if (ev.actorId !== this.localPlayerId && ev.x !== undefined && ev.z !== undefined) {
-          this.spawnParticles(ev.x, 1.15, ev.z, 24);
+          this.spawnParticles(ev.x, 1.15, ev.z, 26);
         }
         if (ev.actorId === this.localPlayerId) {
           this.cameraTrauma = Math.min(1, this.cameraTrauma + 0.16);
+          this.powerFlash = 0.88;
+          this.powerFlashColor = `#${vfxHex.toString(16).padStart(6, '0')}`;
+          this.powerCastAnim = 0.72;
+          if (actorChar.forcesDarknessOnPower) {
+            this.flashlightOn = false;
+          }
           // Visible particle burst slightly ahead of local player camera
           const fx = this.px - Math.sin(this.yaw) * 1.3;
           const fz = this.pz - Math.cos(this.yaw) * 1.3;
-          this.spawnParticles(fx, 1.25, fz, 20);
+          this.spawnParticles(fx, 1.25, fz, 22);
+        }
+        break;
+      }
+      case 'weakness_triggered': {
+        if (ev.actorId === this.localPlayerId) {
+          this.audio.playWeaknessCue();
+          this.cameraTrauma = Math.min(1, this.cameraTrauma + 0.18);
         }
         break;
       }
@@ -1184,6 +1213,12 @@ export class GameEngine {
     if (this.battery <= 0) return;
     const local = this.getLocalPlayer();
     if (local?.hidingLockerId) return;
+    const char = getCharacterConfig(local?.characterId);
+    // Weakness: Nadia's Shadow Cloak forces darkness (cannot switch flashlight ON while cloaked)
+    if (char.forcesDarknessOnPower && (local?.powerActiveTimer ?? 0) > 0 && !this.flashlightOn) {
+      this.audio.playWeaknessCue();
+      return;
+    }
     this.flashlightOn = !this.flashlightOn;
     this.audio.playFlashlightClick();
   }
@@ -1192,7 +1227,10 @@ export class GameEngine {
     if (this.mode !== 'playing') return;
     const local = this.getLocalPlayer();
     if (!local || !local.alive || local.escaped || local.hidingLockerId) return;
-    if (local.powerCooldownTimer > 0) return;
+    if (local.powerActiveTimer > 0 || local.powerCooldownTimer > 0 || (local.weaknessDebuffTimer ?? 0) > 0) {
+      this.audio.playWeaknessCue();
+      return;
+    }
     this.audio.unlock();
     this.callbacks.onActivatePower();
   }
@@ -1554,6 +1592,8 @@ export class GameEngine {
 
     this.cameraTrauma = Math.max(0, this.cameraTrauma - dt * 1.45);
     this.damageFlash = Math.max(0, this.damageFlash - dt * 2.1);
+    this.powerFlash = Math.max(0, this.powerFlash - dt * 1.45);
+    this.powerCastAnim = Math.max(0, this.powerCastAnim - dt);
 
     this.updateWorldAnimations(dt);
 
@@ -1716,6 +1756,7 @@ export class GameEngine {
       for (const p of this.room.players) {
         const rig = this.remoteRigs.get(p.id);
         if (!rig) continue;
+        const pChar = getCharacterConfig(p.characterId);
         rig.root.position.x = THREE.MathUtils.damp(rig.root.position.x, p.x, 14, dt);
         rig.root.position.y = THREE.MathUtils.damp(rig.root.position.y, p.y, 14, dt);
         rig.root.position.z = THREE.MathUtils.damp(rig.root.position.z, p.z, 14, dt);
@@ -1724,6 +1765,9 @@ export class GameEngine {
         animateSurvivorRig(rig, dt, p.animState, p.flashlightOn, {
           elapsed: this.elapsed,
           powerActive: p.powerActiveTimer > 0,
+          powerKind: pChar.powerKind,
+          powerAnimTimer: p.powerAnimTimer ?? 0,
+          weaknessDebuffActive: (p.weaknessDebuffTimer ?? 0) > 0,
           activeEmote: p.activeEmote ?? null,
         });
       }
@@ -1834,14 +1878,21 @@ export class GameEngine {
 
     const char = getCharacterConfig(local?.characterId);
     const powerActive = (local?.powerActiveTimer ?? 0) > 0;
+    const exhausted = (local?.weaknessDebuffTimer ?? 0) > 0;
     const surgeActive = powerActive && char.powerKind === 'stamina_surge';
     const flareActive = powerActive && char.powerKind === 'flash_flare';
+    const cloakLockedLight = powerActive && char.forcesDarknessOnPower;
+    if (cloakLockedLight && this.flashlightOn) {
+      this.flashlightOn = false;
+    }
+
     const maxStam = local?.maxStamina ?? char.maxStamina;
     this.maxStamina = maxStam;
 
     const inputLen = Math.hypot(inputForward, inputRight);
     const moving = inputLen > 0.05 && !isHiding;
     const wantsSprint =
+      !exhausted &&
       (this.keysHeld.has('ShiftLeft') || this.keysHeld.has('ShiftRight') || this.mobileSprint) &&
       moving &&
       !this.crouching &&
@@ -1851,16 +1902,17 @@ export class GameEngine {
       if (!surgeActive) {
         this.stamina = Math.max(0, this.stamina - dt * 26 * char.sprintDrainMult);
       }
-    } else {
+    } else if (!exhausted) {
       this.stamina = Math.min(maxStam, this.stamina + dt * (moving ? 8.5 : 14.5) * char.staminaRegenMult);
     }
 
-    const sprintSpeed = (PLAYER_SPRINT_SPEED + char.sprintSpeedBonus) * (surgeActive ? 1.22 : 1.0);
+    const exhaustMult = exhausted ? EXHAUSTION_SPEED_MULT : 1.0;
+    const sprintSpeed = (PLAYER_SPRINT_SPEED + char.sprintSpeedBonus) * (surgeActive ? 1.18 : 1.0) * exhaustMult;
     const speed = wantsSprint
       ? sprintSpeed
       : this.crouching
-        ? PLAYER_CROUCH_SPEED
-        : PLAYER_WALK_SPEED;
+        ? PLAYER_CROUCH_SPEED * char.walkSpeedMult * exhaustMult
+        : PLAYER_WALK_SPEED * char.walkSpeedMult * exhaustMult;
 
     if (moving) {
       const nf = inputForward / Math.max(1, inputLen);
@@ -1959,15 +2011,20 @@ export class GameEngine {
     this.camera.rotation.x = this.pitch;
     this.camera.rotation.z = shakeRoll;
 
-    // Animate first-person held 3D gun sway + kickback recoil (aspect-aware for portrait mobile)
+    // Animate first-person held 3D gun sway + kickback recoil + power cast lift
     this.fpWeaponRig.root.visible = !isHiding;
     if (!isHiding) {
       const swayX = moving && this.grounded ? Math.cos(this.headBobPhase * 0.5) * 0.014 : 0;
       const swayY = moving && this.grounded ? Math.abs(Math.sin(this.headBobPhase * 0.5)) * -0.012 : Math.sin(this.elapsed * 1.8) * 0.004;
       const kick = this.weaponRecoil * this.weaponRecoil;
+      const castWave = this.powerCastAnim > 0 ? Math.sin((this.powerCastAnim / 0.72) * Math.PI) : 0;
       const baseX = Math.min(0.25, Math.max(0.11, this.camera.aspect * 0.25));
-      this.fpWeaponRig.root.position.set(baseX + swayX, -0.22 + swayY + kick * 0.025, -0.44 + kick * 0.09);
-      this.fpWeaponRig.root.rotation.set(kick * 0.28, -0.05, -swayX * 1.4);
+      this.fpWeaponRig.root.position.set(
+        baseX + swayX,
+        -0.22 + swayY + kick * 0.025 - castWave * 0.06,
+        -0.44 + kick * 0.09 + castWave * 0.04
+      );
+      this.fpWeaponRig.root.rotation.set(kick * 0.28 - castWave * 0.22, -0.05, -swayX * 1.4 - castWave * 0.14);
     }
 
     // Update handheld flashlight beam (boosted during Flash Overdrive)
@@ -2033,6 +2090,16 @@ export class GameEngine {
         : 'corridor';
 
     const char = getCharacterConfig(local?.characterId);
+    const weaknessTimer = Number((local?.weaknessDebuffTimer ?? 0).toFixed(1));
+    let weaknessActiveReason: string | null = null;
+    if (weaknessTimer > 0) {
+      weaknessActiveReason = `EXHAUSTED ${weaknessTimer.toFixed(1)}s (-22% SPD)`;
+    } else if (char.forcesDarknessOnPower && (local?.powerActiveTimer ?? 0) > 0) {
+      weaknessActiveReason = 'CLOAK DARKNESS: LIGHT LOCKED';
+    } else if (char.powerAlertRadius > 0 && (local?.powerActiveTimer ?? 0) > 0) {
+      weaknessActiveReason = 'SONAR PING: WARDEN ALERTED';
+    }
+
     this.callbacks.onHudUpdate({
       health: Math.round(local?.health ?? char.maxHealth),
       maxHealth: local?.maxHealth ?? char.maxHealth,
@@ -2063,6 +2130,10 @@ export class GameEngine {
       playerZ: this.pz,
       playerYaw: this.yaw,
       damageFlash: this.damageFlash,
+      powerFlash: this.powerFlash,
+      powerFlashColor: this.powerFlashColor,
+      weaknessDebuffTimer: weaknessTimer,
+      weaknessActiveReason,
       scoutPulseActive: char.powerKind === 'scout_pulse' && (local?.powerActiveTimer ?? 0) > 0,
       activeEmote: local?.activeEmote ?? null,
     });

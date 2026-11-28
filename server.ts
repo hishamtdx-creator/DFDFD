@@ -19,6 +19,7 @@ import {
   createPlayerState,
   createRoomState,
   generateRoomCode,
+  getMaxLegalPlayerSpeed,
   handleActivatePower,
   handleFireGun,
   handlePlayerInteraction,
@@ -53,6 +54,8 @@ interface ClientMeta {
   authUid: string | null;
   authEmail: string | null;
   authVerified: boolean;
+  lastPlayerUpdateMs: number;
+  lastPowerAttemptMs: number;
 }
 
 interface DisconnectGraceEntry {
@@ -790,17 +793,28 @@ async function handleMessage(client: ClientMeta, msg: ClientWSMessage): Promise<
       const player = managed.state.players.find((p) => p.id === client.id);
       if (!player || !player.alive || player.escaped) return;
 
+      const now = Date.now();
+      const elapsedSec =
+        client.lastPlayerUpdateMs > 0
+          ? Math.max(0.03, Math.min(0.35, (now - client.lastPlayerUpdateMs) / 1000))
+          : 0.25;
+      client.lastPlayerUpdateMs = now;
+
+      const charCfg = getCharacterConfig(player.characterId);
+
       if (!player.hidingLockerId) {
         const level = getLevelConfig(managed.state.levelId);
-        // Server-side wall collision enforcement + anti-teleport clamp
-        const dx = msg.x - player.x;
-        const dz = msg.z - player.z;
+        // Server-side wall collision enforcement + character-aware anti-speed-hack clamp
+        const dx = (Number(msg.x) || player.x) - player.x;
+        const dz = (Number(msg.z) || player.z) - player.z;
         const dist = Math.hypot(dx, dz);
-        let nx = msg.x;
-        let nz = msg.z;
-        if (dist > 3.5) {
-          nx = player.x + (dx / dist) * 3.5;
-          nz = player.z + (dz / dist) * 3.5;
+        const maxLegalSpeed = getMaxLegalPlayerSpeed(player);
+        const maxStep = Math.min(3.2, Math.max(0.45, maxLegalSpeed * elapsedSec * 1.35 + 0.35));
+        let nx = Number(msg.x) || player.x;
+        let nz = Number(msg.z) || player.z;
+        if (dist > maxStep && dist > 0.0001) {
+          nx = player.x + (dx / dist) * maxStep;
+          nz = player.z + (dz / dist) * maxStep;
         }
         const resolved = resolveCircleWallCollision(
           nx,
@@ -816,22 +830,35 @@ async function handleMessage(client: ClientMeta, msg: ClientWSMessage): Promise<
         player.animState = msg.animState;
       }
 
-      const charCfg = getCharacterConfig(player.characterId);
       const justActivatedPower =
         player.powerActiveTimer > 0 &&
         player.powerCooldownTimer > charCfg.powerCooldownSec - 0.5;
       const incomingStam = Math.max(0, Math.min(player.maxStamina, Number(msg.stamina) || 0));
       const incomingBat = Math.max(0, Math.min(100, Number(msg.battery) || 0));
+      const cloakLocksLight = charCfg.forcesDarknessOnPower && player.powerActiveTimer > 0;
 
       player.yaw = Number(msg.yaw) || 0;
       player.pitch = Math.max(-1.45, Math.min(1.45, Number(msg.pitch) || 0));
-      player.stamina = justActivatedPower ? Math.max(player.stamina, incomingStam) : incomingStam;
+      // During post-power exhaustion weakness, prevent spoofed upward stamina regeneration
+      if (player.weaknessDebuffTimer > 0) {
+        player.stamina = Math.min(player.stamina, incomingStam);
+      } else {
+        player.stamina = justActivatedPower ? Math.max(player.stamina, incomingStam) : incomingStam;
+      }
       player.battery = justActivatedPower ? Math.max(player.battery, incomingBat) : incomingBat;
-      player.flashlightOn = Boolean(msg.flashlightOn) && player.battery > 0 && !player.hidingLockerId;
+      player.flashlightOn =
+        Boolean(msg.flashlightOn) &&
+        player.battery > 0 &&
+        !player.hidingLockerId &&
+        !cloakLocksLight;
       player.crouching = Boolean(msg.crouching) && !player.hidingLockerId;
-      player.sprinting = Boolean(msg.sprinting) && !player.crouching && !player.hidingLockerId;
+      player.sprinting =
+        Boolean(msg.sprinting) &&
+        !player.crouching &&
+        !player.hidingLockerId &&
+        player.weaknessDebuffTimer <= 0;
       player.jumping = Boolean(msg.jumping);
-      managed.lastActivityMs = Date.now();
+      managed.lastActivityMs = now;
       return;
     }
 
@@ -839,6 +866,11 @@ async function handleMessage(client: ClientMeta, msg: ClientWSMessage): Promise<
       if (!client.roomCode) return;
       const managed = rooms.get(client.roomCode);
       if (!managed || managed.state.phase !== 'playing') return;
+      const now = Date.now();
+      // Anti-cheat duplicate/burst packet throttle
+      if (now - client.lastPowerAttemptMs < 250) return;
+      client.lastPowerAttemptMs = now;
+
       const allowedByAdminPreview = Boolean(msg.adminPreview && isVerifiedAdmin(client));
       if (!serverFeatureFlags.characterPowersEnabled && !allowedByAdminPreview) {
         sendMsg(client.ws, {
@@ -847,9 +879,9 @@ async function handleMessage(client: ClientMeta, msg: ClientWSMessage): Promise<
         });
         return;
       }
-      const events = handleActivatePower(managed.state, client.id, Date.now());
+      const events = handleActivatePower(managed.state, client.id, now);
       if (events.length > 0) {
-        managed.lastActivityMs = Date.now();
+        managed.lastActivityMs = now;
         broadcastEvents(managed, events);
         broadcastRoomState(managed);
       }
@@ -936,6 +968,8 @@ async function startServer() {
       authUid: null,
       authEmail: null,
       authVerified: false,
+      lastPlayerUpdateMs: 0,
+      lastPowerAttemptMs: 0,
     };
     clients.set(ws, meta);
     sendMsg(ws, { type: 'welcome', playerId: id });

@@ -1,3 +1,4 @@
+import type { CharacterPowerKind } from '../shared/characters';
 import type { GunType } from '../shared/weapons';
 
 /**
@@ -346,10 +347,135 @@ export class HorrorAudioEngine {
     });
   }
 
-  public playPowerActivate(): void {
+  public playPowerActivate(powerKind?: CharacterPowerKind): void {
     if (!this.ctx || !this.masterGain || this.muted) return;
     const now = this.ctx.currentTime;
-    // Rising energetic adrenaline/power chord
+
+    if (powerKind === 'iron_skin') {
+      // Heavy metallic armor clang + fortified low fifth chord
+      [146.83, 220.0, 293.66, 440.0].forEach((f, idx) => {
+        if (!this.ctx || !this.masterGain) return;
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = idx < 2 ? 'sawtooth' : 'triangle';
+        osc.frequency.setValueAtTime(f * 1.06, now + idx * 0.03);
+        osc.frequency.exponentialRampToValueAtTime(f, now + idx * 0.03 + 0.32);
+        g.gain.setValueAtTime(0.14, now + idx * 0.03);
+        g.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.03 + 0.44);
+        osc.connect(g);
+        g.connect(this.masterGain);
+        osc.start(now + idx * 0.03);
+        osc.stop(now + idx * 0.03 + 0.46);
+      });
+      return;
+    }
+
+    if (powerKind === 'stamina_surge') {
+      // Rapid ascending adrenaline heartbeat & synth rush
+      [293.66, 440.0, 587.33, 880.0, 1174.66].forEach((f, idx) => {
+        if (!this.ctx || !this.masterGain) return;
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(f * 0.88, now + idx * 0.032);
+        osc.frequency.exponentialRampToValueAtTime(f * 1.14, now + idx * 0.032 + 0.22);
+        g.gain.setValueAtTime(0.11, now + idx * 0.032);
+        g.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.032 + 0.26);
+        osc.connect(g);
+        g.connect(this.masterGain);
+        osc.start(now + idx * 0.032);
+        osc.stop(now + idx * 0.032 + 0.28);
+      });
+      return;
+    }
+
+    if (powerKind === 'self_patch') {
+      // Warm harmonic triage recovery chime
+      [392.0, 493.88, 587.33, 783.99].forEach((f, idx) => {
+        if (!this.ctx || !this.masterGain) return;
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(f, now + idx * 0.06);
+        g.gain.setValueAtTime(0.15, now + idx * 0.06);
+        g.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.06 + 0.48);
+        osc.connect(g);
+        g.connect(this.masterGain);
+        osc.start(now + idx * 0.06);
+        osc.stop(now + idx * 0.06 + 0.5);
+      });
+      return;
+    }
+
+    if (powerKind === 'silent_veil') {
+      // Shadowy ethereal descending vanish sweep
+      [622.25, 466.16, 311.13].forEach((f, idx) => {
+        if (!this.ctx || !this.masterGain) return;
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(f, now + idx * 0.05);
+        osc.frequency.exponentialRampToValueAtTime(f * 0.58, now + idx * 0.05 + 0.42);
+        g.gain.setValueAtTime(0.12, now + idx * 0.05);
+        g.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.05 + 0.46);
+        osc.connect(g);
+        g.connect(this.masterGain);
+        osc.start(now + idx * 0.05);
+        osc.stop(now + idx * 0.05 + 0.48);
+      });
+      return;
+    }
+
+    if (powerKind === 'overclock') {
+      // High-voltage turbine spin-up & wrench spark
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(110, now);
+      osc.frequency.exponentialRampToValueAtTime(520, now + 0.36);
+      g.gain.setValueAtTime(0.16, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.46);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 0.48);
+
+      const spark = this.ctx.createOscillator();
+      const sg = this.ctx.createGain();
+      spark.type = 'square';
+      spark.frequency.setValueAtTime(1480, now + 0.14);
+      spark.frequency.exponentialRampToValueAtTime(660, now + 0.32);
+      sg.gain.setValueAtTime(0.09, now + 0.14);
+      sg.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
+      spark.connect(sg);
+      sg.connect(this.masterGain);
+      spark.start(now + 0.14);
+      spark.stop(now + 0.36);
+      return;
+    }
+
+    if (powerKind === 'scout_pulse') {
+      // Crisp tactical sonar ping + echo harmonic
+      for (const [offset, freq, vol] of [
+        [0, 1046.5, 0.16],
+        [0.14, 1567.98, 0.1],
+        [0.3, 1046.5, 0.06],
+      ] as const) {
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, now + offset);
+        g.gain.setValueAtTime(vol, now + offset);
+        g.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.38);
+        osc.connect(g);
+        g.connect(this.masterGain);
+        osc.start(now + offset);
+        osc.stop(now + offset + 0.4);
+      }
+      return;
+    }
+
+    // Default / flash_flare bright rising chord
     [329.63, 493.88, 659.25, 987.77].forEach((f, idx) => {
       if (!this.ctx || !this.masterGain) return;
       const osc = this.ctx.createOscillator();
@@ -364,6 +490,28 @@ export class HorrorAudioEngine {
       osc.start(now + idx * 0.045);
       osc.stop(now + idx * 0.045 + 0.4);
     });
+  }
+
+  public playWeaknessCue(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    // Low descending fatigue/warning two-tone drop
+    for (const [offset, startHz, endHz] of [
+      [0, 210, 125],
+      [0.14, 155, 82],
+    ] as const) {
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(startHz, now + offset);
+      osc.frequency.exponentialRampToValueAtTime(endHz, now + offset + 0.22);
+      g.gain.setValueAtTime(0.14, now + offset);
+      g.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.26);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(now + offset);
+      osc.stop(now + offset + 0.28);
+    }
   }
 
   public playGunshot(gunType: GunType): void {

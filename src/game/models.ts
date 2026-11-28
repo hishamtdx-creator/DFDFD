@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { CharacterModelStyle } from '../shared/characters';
+import type { CharacterModelStyle, CharacterPowerKind } from '../shared/characters';
 import { getShopItemById } from '../shared/shopCatalog';
 import type { MonsterAIState, PlayerAnimState } from '../shared/types';
 import { getGunConfig, type GunType } from '../shared/weapons';
@@ -30,6 +30,11 @@ export interface SurvivorRig {
   flashlightCone: THREE.Mesh;
   powerAuraRing: THREE.Mesh;
   powerAuraMat: THREE.MeshBasicMaterial;
+  powerBurstRing: THREE.Mesh;
+  powerBurstMat: THREE.MeshBasicMaterial;
+  weaknessRing: THREE.Mesh;
+  weaknessMat: THREE.MeshBasicMaterial;
+  bodyMaterials: THREE.MeshStandardMaterial[];
   nameSprite: THREE.Sprite | null;
   gaitPhase: number;
   modelStyle: CharacterModelStyle;
@@ -357,6 +362,7 @@ export interface SurvivorModelOptions {
   skinId?: string;
   flashlightId?: string;
   powerVfxId?: string;
+  defaultPowerHex?: number;
   showNameplate?: boolean;
 }
 
@@ -386,7 +392,10 @@ export function createSurvivorModel(
     skinItem && skinItem.skinAccentHex ? skinItem.skinAccentHex : '#242830';
   const beamHex = flashItem?.flashlightBeamHex ?? 0xfff1cc;
   const torchBodyHex = flashItem?.flashlightBodyHex ?? 0x20242a;
-  const powerHex = vfxItem?.powerVfxHex ?? 0xf0c259;
+  const powerHex =
+    options.powerVfxId && options.powerVfxId !== 'vfx_standard' && vfxItem?.powerVfxHex
+      ? vfxItem.powerVfxHex
+      : options.defaultPowerHex ?? vfxItem?.powerVfxHex ?? 0xf0c259;
 
   const jacketMat = new THREE.MeshStandardMaterial({
     color: new THREE.Color(primaryColorHex),
@@ -596,6 +605,35 @@ export function createSurvivorModel(
   powerAuraRing.visible = false;
   root.add(powerAuraRing);
 
+  // Expanding Power Activation Shockwave Ring (visible during activation animation!)
+  const powerBurstMat = new THREE.MeshBasicMaterial({
+    color: powerHex,
+    transparent: true,
+    opacity: 0.85,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const powerBurstRing = new THREE.Mesh(new THREE.RingGeometry(0.42, 0.62, 28), powerBurstMat);
+  powerBurstRing.rotation.x = -Math.PI / 2;
+  powerBurstRing.position.y = 0.25;
+  powerBurstRing.visible = false;
+  root.add(powerBurstRing);
+
+  // Weakness / Exhaustion Indicator Ring (visible when post-power exhaustion or debuff is active)
+  const weaknessMat = new THREE.MeshBasicMaterial({
+    color: 0xe11d48,
+    transparent: true,
+    opacity: 0.52,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const weaknessRing = new THREE.Mesh(new THREE.RingGeometry(0.46, 0.56, 20), weaknessMat);
+  weaknessRing.rotation.x = -Math.PI / 2;
+  weaknessRing.position.y = 0.05;
+  weaknessRing.visible = false;
+  root.add(weaknessRing);
+
   let nameSprite: THREE.Sprite | null = null;
   if (options.showNameplate !== false) {
     nameSprite = createNameplateSprite(name, primaryColorHex);
@@ -613,6 +651,11 @@ export function createSurvivorModel(
     flashlightCone,
     powerAuraRing,
     powerAuraMat,
+    powerBurstRing,
+    powerBurstMat,
+    weaknessRing,
+    weaknessMat,
+    bodyMaterials: [jacketMat, pantsMat, skinMat, packMat],
     nameSprite,
     gaitPhase: 0,
     modelStyle,
@@ -627,20 +670,39 @@ export function animateSurvivorRig(
   opts?: {
     elapsed?: number;
     powerActive?: boolean;
+    powerKind?: CharacterPowerKind;
+    powerAnimTimer?: number;
+    weaknessDebuffActive?: boolean;
     activeEmote?: string | null;
   }
 ): void {
   const elapsed = opts?.elapsed ?? 0;
   const powerActive = Boolean(opts?.powerActive);
+  const powerKind = opts?.powerKind;
+  const powerAnimTimer = Math.max(0, opts?.powerAnimTimer ?? 0);
+  const weaknessDebuffActive = Boolean(opts?.weaknessDebuffActive);
   const activeEmote = opts?.activeEmote ?? null;
 
-  rig.flashlightCone.visible = flashlightOn && animState !== 'hiding' && animState !== 'dead' && !activeEmote;
+  const cloakActive = powerActive && powerKind === 'silent_veil';
+  rig.flashlightCone.visible =
+    flashlightOn && !cloakActive && animState !== 'hiding' && animState !== 'dead' && !activeEmote;
 
   if (animState === 'dead' || animState === 'hiding') {
     rig.root.visible = false;
     return;
   }
   rig.root.visible = true;
+
+  // Spectral translucency shimmer for Shadow Cloak (Nadia)
+  const targetOpacity = cloakActive ? 0.34 + Math.sin(elapsed * 7) * 0.06 : 1.0;
+  for (const mat of rig.bodyMaterials) {
+    const needsTransparent = targetOpacity < 0.99;
+    if (mat.transparent !== needsTransparent) {
+      mat.transparent = needsTransparent;
+      mat.needsUpdate = true;
+    }
+    mat.opacity = targetOpacity;
+  }
 
   // Power Aura VFX animation
   rig.powerAuraRing.visible = powerActive;
@@ -649,6 +711,24 @@ export function animateSurvivorRig(
     rig.powerAuraRing.scale.set(pulse, pulse, 1);
     rig.powerAuraRing.position.y = 0.12 + Math.sin(elapsed * 4.5) * 0.08;
     rig.powerAuraMat.opacity = 0.48 + Math.sin(elapsed * 10) * 0.24;
+  }
+
+  // Expanding Activation Burst Shockwave Ring (0..1.1s activation window)
+  rig.powerBurstRing.visible = powerAnimTimer > 0.02;
+  if (powerAnimTimer > 0.02) {
+    const progress = 1 - Math.min(1, powerAnimTimer / 1.1);
+    const burstScale = 0.7 + progress * 2.2;
+    rig.powerBurstRing.scale.set(burstScale, burstScale, 1);
+    rig.powerBurstRing.position.y = 0.18 + progress * 1.1;
+    rig.powerBurstMat.opacity = (1 - progress) * 0.82;
+  }
+
+  // Weakness / Exhaustion Crimson Ring
+  rig.weaknessRing.visible = weaknessDebuffActive && !powerActive;
+  if (rig.weaknessRing.visible) {
+    const wp = 0.96 + Math.sin(elapsed * 6) * 0.08;
+    rig.weaknessRing.scale.set(wp, wp, 1);
+    rig.weaknessMat.opacity = 0.34 + Math.sin(elapsed * 6) * 0.16;
   }
 
   // Emote animations override idle arm/body poses cleanly!
@@ -701,6 +781,79 @@ export function animateSurvivorRig(
     return;
   }
 
+  // Distinct Power Activation Pose Animations (visible on activation & in 3D preview)
+  if (powerAnimTimer > 0.05) {
+    const isMoving = animState === 'walk' || animState === 'sprint' || animState === 'crouch';
+    if (!isMoving) {
+      rig.leftLeg.rotation.x = THREE.MathUtils.damp(rig.leftLeg.rotation.x, 0, 10, dt);
+      rig.rightLeg.rotation.x = THREE.MathUtils.damp(rig.rightLeg.rotation.x, 0, 10, dt);
+    }
+    if (powerKind === 'iron_skin') {
+      // Fortified guard stance: arms crossed defensively, braced shoulders
+      rig.leftArm.rotation.x = THREE.MathUtils.damp(rig.leftArm.rotation.x, -1.25, 14, dt);
+      rig.rightArm.rotation.x = THREE.MathUtils.damp(rig.rightArm.rotation.x, -1.25, 14, dt);
+      rig.leftArm.rotation.z = THREE.MathUtils.damp(rig.leftArm.rotation.z, 0.55, 14, dt);
+      rig.rightArm.rotation.z = THREE.MathUtils.damp(rig.rightArm.rotation.z, -0.55, 14, dt);
+      rig.body.position.y = THREE.MathUtils.damp(rig.body.position.y, 0.8, 12, dt);
+      rig.body.rotation.x = THREE.MathUtils.damp(rig.body.rotation.x, 0.08, 12, dt);
+      return;
+    }
+    if (powerKind === 'stamina_surge') {
+      // Explosive sprinter launch: aggressive forward lean + pumping arms
+      const pump = Math.sin(elapsed * 18) * 0.65;
+      rig.leftArm.rotation.x = -1.2 + pump;
+      rig.rightArm.rotation.x = -1.2 - pump;
+      rig.leftArm.rotation.z = -0.15;
+      rig.rightArm.rotation.z = 0.15;
+      rig.body.rotation.x = THREE.MathUtils.damp(rig.body.rotation.x, 0.28, 14, dt);
+      rig.body.position.y = 0.85 + Math.abs(Math.cos(elapsed * 18)) * 0.04;
+      return;
+    }
+    if (powerKind === 'self_patch') {
+      // Field Triage healing wave: arms lifted outward pulsing restorative energy
+      const wave = Math.sin(elapsed * 8) * 0.16;
+      rig.leftArm.rotation.x = THREE.MathUtils.damp(rig.leftArm.rotation.x, -2.0 + wave, 12, dt);
+      rig.rightArm.rotation.x = THREE.MathUtils.damp(rig.rightArm.rotation.x, -2.0 - wave, 12, dt);
+      rig.leftArm.rotation.z = THREE.MathUtils.damp(rig.leftArm.rotation.z, -0.55, 12, dt);
+      rig.rightArm.rotation.z = THREE.MathUtils.damp(rig.rightArm.rotation.z, 0.55, 12, dt);
+      rig.body.position.y = 0.88 + Math.sin(elapsed * 6) * 0.03;
+      return;
+    }
+    if (powerKind === 'silent_veil') {
+      // Shadow Cloak vanish: low stealth crouch + swept phantom cloak arms
+      rig.leftArm.rotation.x = THREE.MathUtils.damp(rig.leftArm.rotation.x, 0.45, 12, dt);
+      rig.rightArm.rotation.x = THREE.MathUtils.damp(rig.rightArm.rotation.x, 0.45, 12, dt);
+      rig.leftArm.rotation.z = THREE.MathUtils.damp(rig.leftArm.rotation.z, -0.62, 12, dt);
+      rig.rightArm.rotation.z = THREE.MathUtils.damp(rig.rightArm.rotation.z, 0.62, 12, dt);
+      rig.body.position.y = THREE.MathUtils.damp(rig.body.position.y, 0.72, 12, dt);
+      rig.body.rotation.x = THREE.MathUtils.damp(rig.body.rotation.x, 0.24, 12, dt);
+      return;
+    }
+    if (powerKind === 'overclock') {
+      // Engineer Overclock: dual rapid mechanical wrench thrust forward
+      const crank = Math.sin(elapsed * 20) * 0.32;
+      rig.leftArm.rotation.x = -1.45 + crank;
+      rig.rightArm.rotation.x = -1.45 - crank;
+      rig.leftArm.rotation.z = 0.2;
+      rig.rightArm.rotation.z = -0.2;
+      rig.body.rotation.x = THREE.MathUtils.damp(rig.body.rotation.x, 0.14, 12, dt);
+      return;
+    }
+    if (powerKind === 'scout_pulse') {
+      // Recon Pulse: right hand raised to tactical headset, scanning horizon
+      rig.rightArm.rotation.x = THREE.MathUtils.damp(rig.rightArm.rotation.x, -2.15, 14, dt);
+      rig.rightArm.rotation.z = THREE.MathUtils.damp(rig.rightArm.rotation.z, -0.35, 14, dt);
+      rig.leftArm.rotation.x = THREE.MathUtils.damp(rig.leftArm.rotation.x, -0.65, 12, dt);
+      rig.leftArm.rotation.z = THREE.MathUtils.damp(rig.leftArm.rotation.z, -0.25, 12, dt);
+      rig.head.rotation.y = Math.sin(elapsed * 7) * 0.48;
+      return;
+    }
+    // Flash flare / fallback raise overhead
+    rig.rightArm.rotation.x = THREE.MathUtils.damp(rig.rightArm.rotation.x, -2.75, 14, dt);
+    rig.leftArm.rotation.x = THREE.MathUtils.damp(rig.leftArm.rotation.x, -0.8, 12, dt);
+    return;
+  }
+
   // Standard movement + distinct subtle archetype idle breathing
   rig.leftArm.rotation.z = THREE.MathUtils.damp(rig.leftArm.rotation.z, 0, 10, dt);
   rig.rightArm.rotation.z = THREE.MathUtils.damp(rig.rightArm.rotation.z, 0, 10, dt);
@@ -716,7 +869,7 @@ export function animateSurvivorRig(
   const isMoving = animState === 'walk' || animState === 'sprint' || animState === 'crouch';
   const freq = animState === 'sprint' ? 11 : animState === 'crouch' ? 5 : 7.5;
   if (isMoving) {
-    rig.gaitPhase += dt * freq;
+    rig.gaitPhase += dt * (weaknessDebuffActive ? freq * 0.72 : freq);
   }
   const swing = isMoving ? Math.sin(rig.gaitPhase) : 0;
   const amp = animState === 'sprint' ? 0.72 : animState === 'crouch' ? 0.35 : 0.48;
@@ -726,17 +879,19 @@ export function animateSurvivorRig(
   rig.leftArm.rotation.x = THREE.MathUtils.damp(rig.leftArm.rotation.x, -swing * amp * 0.8, 12, dt);
   rig.rightArm.rotation.x = THREE.MathUtils.damp(
     rig.rightArm.rotation.x,
-    flashlightOn ? -Math.PI / 2 : swing * amp * 0.8,
+    flashlightOn && !cloakActive ? -Math.PI / 2 : swing * amp * 0.8,
     12,
     dt
   );
 
-  const idleBreath = !isMoving ? Math.sin(elapsed * (rig.modelStyle === 'runner' ? 3.2 : 2.1)) * 0.018 : 0;
-  const targetBodyY = (animState === 'crouch' ? 0.62 : 0.86) + idleBreath;
+  const breathSpeed = weaknessDebuffActive ? 5.2 : rig.modelStyle === 'runner' ? 3.2 : 2.1;
+  const breathAmp = weaknessDebuffActive ? 0.032 : 0.018;
+  const idleBreath = !isMoving ? Math.sin(elapsed * breathSpeed) * breathAmp : 0;
+  const targetBodyY = (animState === 'crouch' ? 0.62 : weaknessDebuffActive ? 0.81 : 0.86) + idleBreath;
   rig.body.position.y = THREE.MathUtils.damp(rig.body.position.y, targetBodyY, 10, dt);
   rig.body.rotation.x = THREE.MathUtils.damp(
     rig.body.rotation.x,
-    animState === 'crouch' ? 0.28 : 0,
+    animState === 'crouch' ? 0.28 : weaknessDebuffActive ? 0.22 : 0,
     10,
     dt
   );

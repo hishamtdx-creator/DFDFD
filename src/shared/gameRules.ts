@@ -20,10 +20,29 @@ export const PLAYER_RADIUS = 0.42;
 export const PLAYER_WALK_SPEED = 3.85;
 export const PLAYER_SPRINT_SPEED = 6.1;
 export const PLAYER_CROUCH_SPEED = 2.15;
+export const EXHAUSTION_SPEED_MULT = 0.78;
 export const REQUIRED_KEYS = 5;
 export const REQUIRED_GENERATORS = 3;
 export const MAX_ROOM_PLAYERS = 8;
 export const MEDKIT_HEAL_AMOUNT = 45;
+
+/**
+ * Computes the maximum legal horizontal movement speed (m/s) for a survivor
+ * factoring in character walk/sprint modifiers, active Adrenaline Surge,
+ * and active Weakness Exhaustion penalties. Used by both client physics
+ * and authoritative server anti-cheat clamping.
+ */
+export function getMaxLegalPlayerSpeed(player: PlayerState): number {
+  const char = getCharacterConfig(player.characterId);
+  const surgeActive = player.powerActiveTimer > 0 && char.powerKind === 'stamina_surge';
+  const exhausted = player.weaknessDebuffTimer > 0;
+  const exhaustionMult = exhausted ? EXHAUSTION_SPEED_MULT : 1.0;
+  if (player.crouching) {
+    return PLAYER_CROUCH_SPEED * char.walkSpeedMult * exhaustionMult;
+  }
+  const baseSprint = (PLAYER_SPRINT_SPEED + char.sprintSpeedBonus) * (surgeActive ? 1.18 : 1.0);
+  return Math.max(PLAYER_WALK_SPEED * char.walkSpeedMult, baseSprint) * exhaustionMult;
+}
 
 const SURVIVOR_COLORS = [
   '#e0a96d',
@@ -122,6 +141,9 @@ export function applyPlayerCharacter(player: PlayerState, characterId?: string |
   player.stamina = char.maxStamina;
   player.powerActiveTimer = 0;
   player.powerCooldownTimer = 0;
+  player.powerAnimTimer = 0;
+  player.weaknessDebuffTimer = 0;
+  player.lastPowerActivatedAtMs = 0;
 }
 
 function resolveSpawnPosition(
@@ -189,6 +211,9 @@ export function createPlayerState(
     battery: 100,
     powerActiveTimer: 0,
     powerCooldownTimer: 0,
+    powerAnimTimer: 0,
+    weaknessDebuffTimer: 0,
+    lastPowerActivatedAtMs: 0,
     gunType: 'pistol',
     ammo: GUN_BULLET_CAPACITY,
     maxAmmo: GUN_BULLET_CAPACITY,
@@ -339,6 +364,9 @@ export function resetRoomForMatch(
     p.battery = 100;
     p.powerActiveTimer = 0;
     p.powerCooldownTimer = 0;
+    p.powerAnimTimer = 0;
+    p.weaknessDebuffTimer = 0;
+    p.lastPowerActivatedAtMs = 0;
     p.gunType = 'pistol';
     p.ammo = GUN_BULLET_CAPACITY;
     p.maxAmmo = GUN_BULLET_CAPACITY;
@@ -368,31 +396,49 @@ export function handleActivatePower(
   if (room.phase !== 'playing') return events;
   const player = room.players.find((p) => p.id === playerId);
   if (!player || !player.alive || player.escaped || player.hidingLockerId) return events;
-  if (player.powerCooldownTimer > 0) return events;
+  // Server-authoritative anti-cheat & duplicate-activation prevention:
+  // block reactivation while active, on cooldown, exhausted, or faster than wall-clock cooldown
+  if (
+    player.powerActiveTimer > 0 ||
+    player.powerCooldownTimer > 0 ||
+    player.weaknessDebuffTimer > 0
+  ) {
+    return events;
+  }
 
   const char = getCharacterConfig(player.characterId);
+  if (
+    player.lastPowerActivatedAtMs > 0 &&
+    nowMs > player.lastPowerActivatedAtMs &&
+    nowMs - player.lastPowerActivatedAtMs < (char.powerCooldownSec - 0.25) * 1000
+  ) {
+    return events;
+  }
+
   player.powerActiveTimer = char.powerDurationSec;
   player.powerCooldownTimer = char.powerCooldownSec;
+  player.powerAnimTimer = 1.1;
+  player.lastPowerActivatedAtMs = nowMs;
 
   let detail = '';
   switch (char.powerKind) {
     case 'stamina_surge': {
       const gain =
-        char.id === 'chloe' ? char.maxStamina : Math.round(char.maxStamina * 0.65);
+        char.id === 'chloe' ? char.maxStamina : Math.round(char.maxStamina * 0.55);
       player.stamina = Math.min(player.maxStamina, player.stamina + gain);
-      detail = 'MAX STAMINA SURGE!';
+      detail = `+18% Speed Burst (${char.powerDurationSec}s, then ${char.postPowerDebuffSec}s crash)`;
       break;
     }
     case 'self_patch': {
       const before = player.health;
-      player.health = Math.min(player.maxHealth, player.health + 28);
-      player.stamina = Math.min(player.maxStamina, player.stamina + 35);
+      player.health = Math.min(player.maxHealth, player.health + 26);
+      player.stamina = Math.min(player.maxStamina, player.stamina + 25);
       const healed = Math.round(player.health - before);
       let squadHealed = 0;
       for (const ally of room.players) {
         if (ally.id === player.id || !ally.alive || ally.escaped) continue;
         if (Math.hypot(ally.x - player.x, ally.z - player.z) <= 7.5 && ally.health < ally.maxHealth) {
-          ally.health = Math.min(ally.maxHealth, ally.health + 26);
+          ally.health = Math.min(ally.maxHealth, ally.health + 24);
           squadHealed++;
         }
       }
@@ -400,36 +446,55 @@ export function handleActivatePower(
         squadHealed > 0
           ? `+${healed} HP & healed ${squadHealed} ally${squadHealed > 1 ? 's' : ''}`
           : healed > 0
-            ? `+${healed} HP & +35 Stamina`
-            : '+35 Stamina';
+            ? `+${healed} HP & +25 Stamina`
+            : '+25 Stamina';
       break;
     }
     case 'overclock': {
-      const stamGain = char.id === 'devon' ? 50 : 40;
+      const stamGain = char.id === 'devon' ? 35 : 30;
       player.stamina = Math.min(player.maxStamina, player.stamina + stamGain);
-      detail = '2.2x Silent Repair';
+      detail = char.id === 'devon' ? '1.9x Silent Repair' : '2.0x Silent Repair';
       break;
     }
     case 'silent_veil': {
-      player.stamina = Math.min(player.maxStamina, player.stamina + 35);
-      detail = 'Stealth Cloaked';
+      player.stamina = Math.min(player.maxStamina, player.stamina + 25);
+      if (char.forcesDarknessOnPower) {
+        player.flashlightOn = false;
+      }
+      detail = 'Stealth Cloaked (Light OFF)';
       break;
     }
     case 'scout_pulse': {
-      player.stamina = Math.min(player.maxStamina, player.stamina + 35);
-      detail = 'Objectives Revealed (8s)';
+      player.stamina = Math.min(player.maxStamina, player.stamina + 25);
+      detail = `Objectives Revealed (${char.powerDurationSec}s)`;
+      // Weakness: Recon sonar ping draws The Warden if within alert radius
+      if (char.powerAlertRadius > 0) {
+        const distToMonster = Math.hypot(room.monster.x - player.x, room.monster.z - player.z);
+        if (
+          distToMonster <= char.powerAlertRadius &&
+          (room.monster.aiState === 'PATROL' || room.monster.aiState === 'INVESTIGATE')
+        ) {
+          room.monster.aiState = 'INVESTIGATE';
+          room.monster.lastKnownX = player.x;
+          room.monster.lastKnownZ = player.z;
+          room.monster.searchTimer = 6.5;
+          room.monster.pathRecalcTimer = 0;
+          room.monster.alertLevel = Math.max(room.monster.alertLevel, 0.62);
+          detail = `Objectives Revealed · Sonar Pinged Warden!`;
+        }
+      }
       break;
     }
     case 'flash_flare': {
-      player.battery = Math.min(100, player.battery + 45);
-      player.stamina = Math.min(player.maxStamina, player.stamina + 45);
-      detail = '+45% Battery & Beam Boost';
+      player.battery = Math.min(100, player.battery + 40);
+      player.stamina = Math.min(player.maxStamina, player.stamina + 35);
+      detail = '+40% Battery & Beam Boost';
       break;
     }
     case 'iron_skin': {
-      const stamGain = char.id === 'sora' ? 65 : 45;
+      const stamGain = char.id === 'sora' ? 40 : 35;
       player.stamina = Math.min(player.maxStamina, player.stamina + stamGain);
-      detail = '50% Damage Shield';
+      detail = '45% Damage Shield';
       break;
     }
   }
@@ -439,6 +504,7 @@ export function handleActivatePower(
     actorId: player.id,
     actorName: player.name,
     targetId: char.id,
+    powerKind: char.powerKind,
     powerVfxId: player.powerVfxId,
     x: player.x,
     z: player.z,
@@ -511,10 +577,11 @@ export function handleFireGun(
   if (player.ammo <= 0 || player.fireCooldownTimer > 0) return events;
 
   const gun = getGunConfig(player.gunType);
+  const char = getCharacterConfig(player.characterId);
   const level = getLevelConfig(room.levelId);
 
   player.ammo = Math.max(0, player.ammo - 1);
-  player.fireCooldownTimer = gun.fireCooldownSec;
+  player.fireCooldownTimer = gun.fireCooldownSec * char.fireCooldownMult;
 
   // Player forward unit vector in world XZ: (-sin(yaw), -cos(yaw))
   const fwdX = -Math.sin(aimYaw);
@@ -652,7 +719,7 @@ export function handlePlayerInteraction(
       medkit.collected = true;
       medkit.collectedBy = player.id;
       const before = player.health;
-      const healTotal = medkit.healAmount + char.medkitBonusHp;
+      const healTotal = Math.max(15, medkit.healAmount + char.medkitBonusHp);
       player.health = Math.min(player.maxHealth, player.health + healTotal);
       const gained = Math.round(player.health - before);
       events.push({
@@ -700,7 +767,8 @@ export function handlePlayerInteraction(
       const clampedDt = Math.max(0.05, Math.min(0.6, holdDt));
       const char = getCharacterConfig(player.characterId);
       const overclockActive = player.powerActiveTimer > 0 && char.powerKind === 'overclock';
-      const repairMult = char.repairSpeedMult * (overclockActive ? 2.2 : 1.0);
+      const overclockMult = overclockActive ? (char.id === 'devon' ? 1.9 : 2.0) : 1.0;
+      const repairMult = char.repairSpeedMult * overclockMult;
       // Harder base repair scaled by survivor engineering skill & Overclock power
       gen.progress = Math.min(100, gen.progress + clampedDt * 20 * repairMult);
 

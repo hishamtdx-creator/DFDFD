@@ -18,29 +18,29 @@ import {
   validatePurchase,
 } from './shopCatalog';
 
-test('default release flags keep Shop and Character Powers disabled before public launch', () => {
+test('default release flags keep Shop disabled before launch while balanced Character Powers are active', () => {
   assert.equal(DEFAULT_RELEASE_FLAGS.shopEnabled, false);
-  assert.equal(DEFAULT_RELEASE_FLAGS.characterPowersEnabled, false);
+  assert.equal(DEFAULT_RELEASE_FLAGS.characterPowersEnabled, true);
   assert.equal(DEFAULT_RELEASE_FLAGS.publicLaunched, false);
 });
 
 test('validatePurchase enforces sufficient coins/gems, prevents duplicates, and blocks disabled items', () => {
-  // Sufficient coins purchase succeeds
+  // Sufficient coins purchase succeeds (unlocking specialist char_julian, price 450)
   const okCoins = validatePurchase({
-    itemId: 'char_nadia',
+    itemId: 'char_julian',
     coins: 500,
     gems: 0,
     ownedItemIds: [...DEFAULT_OWNED_ITEMS],
   });
   assert.equal(okCoins.ok, true);
   if (okCoins.ok) {
-    assert.equal(okCoins.nextCoins, 150);
-    assert.ok(okCoins.nextOwned.includes('char_nadia'));
+    assert.equal(okCoins.nextCoins, 50);
+    assert.ok(okCoins.nextOwned.includes('char_julian'));
   }
 
   // Insufficient coins rejected cleanly
   const failCoins = validatePurchase({
-    itemId: 'char_nadia',
+    itemId: 'char_julian',
     coins: 120,
     gems: 100,
     ownedItemIds: [...DEFAULT_OWNED_ITEMS],
@@ -58,10 +58,10 @@ test('validatePurchase enforces sufficient coins/gems, prevents duplicates, and 
 
   // Duplicate purchase rejected
   const dup = validatePurchase({
-    itemId: 'char_nadia',
+    itemId: 'char_julian',
     coins: 999,
     gems: 99,
-    ownedItemIds: [...DEFAULT_OWNED_ITEMS, 'char_nadia'],
+    ownedItemIds: [...DEFAULT_OWNED_ITEMS, 'char_julian'],
   });
   assert.equal(dup.ok, false);
 
@@ -76,7 +76,7 @@ test('validatePurchase enforces sufficient coins/gems, prevents duplicates, and 
   assert.equal(disabled.ok, false);
 });
 
-test('shop catalog includes all 5 required categories and 4 free starter characters', () => {
+test('shop catalog includes all 5 required categories and all 6 core classes unlocked by default', () => {
   const categories = new Set(SHOP_ITEMS.map((i) => i.category));
   assert.ok(categories.has('characters'));
   assert.ok(categories.has('skins'));
@@ -87,9 +87,12 @@ test('shop catalog includes all 5 required categories and 4 free starter charact
   assert.equal(isCharacterUnlocked('viktor', DEFAULT_OWNED_ITEMS), true);
   assert.equal(isCharacterUnlocked('elena', DEFAULT_OWNED_ITEMS), true);
   assert.equal(isCharacterUnlocked('marcus', DEFAULT_OWNED_ITEMS), true);
+  assert.equal(isCharacterUnlocked('nadia', DEFAULT_OWNED_ITEMS), true);
   assert.equal(isCharacterUnlocked('kenji', DEFAULT_OWNED_ITEMS), true);
-  assert.equal(isCharacterUnlocked('nadia', DEFAULT_OWNED_ITEMS), false);
-  assert.equal(isCharacterUnlocked('maya', DEFAULT_OWNED_ITEMS), false);
+  assert.equal(isCharacterUnlocked('maya', DEFAULT_OWNED_ITEMS), true);
+  // Specialists remain unlockable in the Shop
+  assert.equal(isCharacterUnlocked('julian', DEFAULT_OWNED_ITEMS), false);
+  assert.equal(isCharacterUnlocked('sora', DEFAULT_OWNED_ITEMS), false);
 });
 
 test('match rewards, XP leveling, and achievements compute deterministically', () => {
@@ -150,20 +153,20 @@ test('Medic power heals self and nearby injured teammate within 7.5m, Scout acti
 
   room.players.push(nearAlly, farAlly);
 
-  const medicEvents = handleActivatePower(room, medic.id);
+  const medicEvents = handleActivatePower(room, medic.id, 10_000);
   assert.ok(medicEvents.some((e) => e.type === 'power_activated'));
-  assert.equal(medic.health, 98);
-  assert.equal(nearAlly.health, 76); // Healed +26 HP
+  assert.equal(medic.health, 96); // 70 + 26 HP
+  assert.equal(nearAlly.health, 74); // 50 + 24 HP
   assert.equal(farAlly.health, 50); // Too far away
 
   // Scout Recon Pulse
   const scout = createPlayerState('p4', null, 'Maya', 3, 1, false, 'maya');
   scout.stamina = 40;
   room.players.push(scout);
-  const scoutEvents = handleActivatePower(room, scout.id);
+  const scoutEvents = handleActivatePower(room, scout.id, 10_100);
   assert.ok(scoutEvents.some((e) => e.type === 'power_activated'));
-  assert.equal(scout.powerActiveTimer, 8.0);
-  assert.equal(scout.stamina, 75);
+  assert.equal(scout.powerActiveTimer, 7.0);
+  assert.equal(scout.stamina, 65);
 });
 
 test('Emote activation sets activeEmote and ticks down cleanly in simulation', () => {

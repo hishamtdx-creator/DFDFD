@@ -1,4 +1,5 @@
-import type { GunType } from './weapons';
+import type { CharacterPowerKind } from './characters.ts';
+import type { GunType } from './weapons.ts';
 
 export type ZoneType =
   | 'corridor'
@@ -185,6 +186,9 @@ export interface PlayerState {
   maxStamina: number;
   powerActiveTimer: number;
   powerCooldownTimer: number;
+  powerAnimTimer: number;
+  weaknessDebuffTimer: number;
+  lastPowerActivatedAtMs: number;
   gunType: GunType;
   ammo: number;
   maxAmmo: number;
@@ -277,6 +281,7 @@ export interface GameEventMessage {
     | 'gun_fired'
     | 'monster_stunned'
     | 'power_activated'
+    | 'weakness_triggered'
     | 'emote_used'
     | 'exit_unlocked'
     | 'secret_opened'
@@ -293,6 +298,7 @@ export interface GameEventMessage {
   actorName?: string;
   targetId?: string;
   gunType?: GunType;
+  powerKind?: CharacterPowerKind;
   powerVfxId?: string;
   emoteId?: string;
   hitMonster?: boolean;

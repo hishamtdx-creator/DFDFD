@@ -16,6 +16,7 @@ import {
   WifiOff,
   Shuffle,
   UserPlus,
+  AlertTriangle,
 } from 'lucide-react';
 import type { ConnectionState } from '../network/multiplayerClient';
 import { CHARACTERS, getCharacterConfig } from '../shared/characters';
@@ -340,18 +341,26 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
 
             {/* Live 10-Character Picker inside the Staging Room */}
             <div className="bg-[#121620] border border-[#2b3344] p-4">
-              <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
-                <h3 className="text-xs font-mono-hud uppercase tracking-widest text-[#d8cfc0] flex items-center gap-1.5">
-                  <Zap className="w-3.5 h-3.5 text-[#f0c259]" />
-                  Select Your Survivor (10 Characters)
-                </h3>
-                <span className="text-[11px] font-mono-hud text-[#93c5fd]">
-                  {(() => {
-                    const c = getCharacterConfig(localPlayer?.characterId ?? selectedCharacterId);
-                    return `${c.name} · HP ${c.maxHealth} · STAM ${c.maxStamina} · ${c.powerName}`;
-                  })()}
-                </span>
-              </div>
+              {(() => {
+                const sel = getCharacterConfig(localPlayer?.characterId ?? selectedCharacterId);
+                return (
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
+                    <h3 className="text-xs font-mono-hud uppercase tracking-widest text-[#d8cfc0] flex items-center gap-1.5">
+                      <Zap className="w-3.5 h-3.5 text-[#f0c259]" />
+                      Select Your Survivor (6 Core Classes + 4 Specialists)
+                    </h3>
+                    <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono-hud">
+                      <span className="text-[#f0c259]">
+                        Power: {sel.powerName} ({sel.powerCooldownSec}s CD)
+                      </span>
+                      <span className="text-[#fca5a5] flex items-center gap-1">
+                        <AlertTriangle className="w-3 h-3 text-[#f87171]" />
+                        Weakness: {sel.weaknessName} ({sel.weaknessShort})
+                      </span>
+                    </div>
+                  </div>
+                );
+              })()}
               <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                 {CHARACTERS.map((c) => {
                   const unlocked = isCharacterUnlocked(c.id, ownedItemIds);
@@ -381,7 +390,10 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                         {c.archetype}
                       </div>
                       <div className="text-[9px] font-mono-hud text-[#f0c259] truncate mt-0.5">
-                        {c.powerName}
+                        +{c.powerName}
+                      </div>
+                      <div className="text-[9px] font-mono-hud text-[#fca5a5] truncate">
+                        -{c.weaknessName}
                       </div>
                     </button>
                   );
@@ -431,7 +443,8 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                             )}
                           </div>
                           <div className="text-[10px] font-mono-hud text-[#8f99ad] truncate">
-                            {pChar.name} · {pChar.powerName} (HP {pChar.maxHealth} / STAM {pChar.maxStamina})
+                            {pChar.name} · <span className="text-[#f0c259]">+{pChar.powerName}</span> ·{' '}
+                            <span className="text-[#fca5a5]">-{pChar.weaknessName}</span>
                           </div>
                         </div>
                       </div>
@@ -699,12 +712,20 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                         onChange={(e) => onSelectCharacter(e.target.value)}
                         className="w-full bg-[#090c12] border border-[#364054] px-3 py-2 text-sm text-[#f2ede4]"
                       >
-                        {CHARACTERS.map((c, idx) => (
+                        {CHARACTERS.filter((c) => isCharacterUnlocked(c.id, ownedItemIds)).map((c, idx) => (
                           <option key={c.id} value={c.id}>
-                            {idx + 1}. {c.name} — {c.role} ({c.powerName})
+                            {idx + 1}. {c.name} — {c.archetype} (+{c.powerName} / -{c.weaknessName})
                           </option>
                         ))}
                       </select>
+                      <div className="mt-1.5 flex flex-col gap-0.5 text-[10px] font-mono-hud">
+                        <span className="text-[#f0c259]">
+                          Power: {curChar.powerName} ({curChar.powerCooldownSec}s CD)
+                        </span>
+                        <span className="text-[#fca5a5]">
+                          Weakness: {curChar.weaknessName} — {curChar.weaknessShort}
+                        </span>
+                      </div>
                     </div>
                   </>
                 );
